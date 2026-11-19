@@ -8,6 +8,7 @@ Reprompty's MCP server gives your AI agent the tools below. You don't call them 
 - [Layouts](#layouts): [`list_layout_slots`](#list_layout_slots), [`apply_layout`](#apply_layout)
 - [Send prompts](#send-prompts): [`add_connection`](#add_connection), [`list_connections`](#list_connections), [`remove_connection`](#remove_connection), [`send_prompt`](#send_prompt), [`daisy_chain`](#daisy_chain)
 - [Claude Code sessions](#claude-code-sessions): [`list_claude_sessions`](#list_claude_sessions), [`select_claude_session`](#select_claude_session)
+- [Claude Code model and effort](#claude-code-model-and-effort): [`list_claude_models`](#list_claude_models), [`set_claude_model`](#set_claude_model), [`set_claude_effort`](#set_claude_effort)
 - [Task presets](#task-presets): [`save_task_preset`](#save_task_preset), [`load_task_preset`](#load_task_preset), [`list_task_presets`](#list_task_presets), [`delete_task_preset`](#delete_task_preset)
 - [Scripts](#scripts): [`list_scripts`](#list_scripts), [`run_script`](#run_script), [`stop_script`](#stop_script)
 - [Tools from your scripts](#tools-from-your-scripts)
@@ -249,6 +250,60 @@ Switches a Claude Code panel to a session from its history, without sending anyt
 If a name matches more than one session, the call fails and lists the matches with their IDs.
 
 Works on: Windows 11 and KDE Plasma 6.
+
+## Claude Code model and effort
+
+These tools change the model and the reasoning effort of the Claude Code panel in a VS Code window. They use the panel's own model picker, the button under the input that shows something like "Sonnet 5.5 High". The window doesn't come to the front and nothing is typed into the chat; the model list opens and closes in the panel for a moment while Reprompty reads or changes it.
+
+- **The model list comes from Claude Code.** Reprompty asks the Claude Code that the panel runs, without a prompt or tokens, so new models show up without a Reprompty update.
+- **It works while the agent is mid-turn.** The new model answers from the next request on. Until then, the model button keeps showing the model that answered last.
+- **Every switch is checked.** Three seconds after switching, Reprompty reads the picker again. If the panel went back to what it had, or the click didn't take, it switches once more; if it goes back again, the call fails and says what the panel shows. A change it didn't make, such as the user picking another model, is left alone.
+- **Mid-turn switches are checked again when the turn ends.** A panel can go back to the old model when the agent finishes its turn. Reprompty watches for that in the background and switches once more if it happens.
+- **The picker saves your choice.** Like picking a model by hand, it also becomes Claude Code's default model for new sessions. The effort is saved for that model, except Max, which lasts for the session only.
+
+### `list_claude_models`
+
+Lists the models Claude Code offers your login, with the effort levels each one supports. With a window, it also shows the model and effort its Claude Code panel uses now.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `connectionId` | No | The connection whose panel to read too, by ID or name. |
+| `windowTitle` | No | Part of the window's title, instead of a connection. |
+
+Each model has a `value` (for example `sonnet`, `opus` or `claude-opus-4-6`), the `displayName` the picker shows, a `description` and its `efforts`. A model with no `efforts` has no effort setting.
+
+With a window, `panel` shows what its picker shows: `model` is the picker name (`Sonnet 5.5`, not `sonnet`), `effort` is the panel's label (`Extra high`, not `xhigh`), and `busy` is true while the agent is mid-turn. If one half can't be read, `modelsError` or `panelError` says why.
+
+Works on: KDE Plasma 6. Not tested on Windows 11 yet.
+
+### `set_claude_model`
+
+Switches a Claude Code panel to another model, and optionally another effort.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `model` | Yes | A model from `list_claude_models`: its `value`, such as `sonnet`, or its name, such as `Sonnet 5.5`. |
+| `effort` | No | `low`, `medium`, `high`, `xhigh` or `max`. It must be one the model offers. |
+| `connectionId` | No | The connection whose window to use, by ID or name. |
+| `windowTitle` | No | Part of the window's title, instead of a connection. |
+
+With neither `connectionId` nor `windowTitle`, it only works when one VS Code window is open. If the switch had to be applied more than once, or will be checked again when the agent's turn ends, the reply says so.
+
+Works on: KDE Plasma 6. Not tested on Windows 11 yet.
+
+### `set_claude_effort`
+
+Sets a Claude Code panel's reasoning effort, with the same check as `set_claude_model`.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `effort` | Yes | `low`, `medium`, `high`, `xhigh` or `max`. |
+| `connectionId` | No | The connection whose window to use, by ID or name. |
+| `windowTitle` | No | Part of the window's title, instead of a connection. |
+
+If the panel's model doesn't offer that effort, the call fails and lists the levels it does offer. If the model has no effort setting, the call fails and says so.
+
+Works on: KDE Plasma 6. Not tested on Windows 11 yet.
 
 ## Task presets
 

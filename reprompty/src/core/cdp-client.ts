@@ -726,11 +726,12 @@ async function sendIntoAgentTarget(
   }
 }
 
-async function resolveAgentTarget(
+/** The agent's webview in the VS Code window whose title matches, with that window's title. */
+export async function resolveAgentTarget(
   port: number,
   agent: Exclude<AgentKind, "unknown">,
   windowTitle?: string
-): Promise<{ target: CdpTarget } | { error: string }> {
+): Promise<{ target: CdpTarget; window: string } | { error: string }> {
   const targets = await getCdpTargets(port);
   const groups = groupTargetsByPage(targets);
   const windowGroup = findWindowGroupByTitle(groups, windowTitle);
@@ -748,7 +749,7 @@ async function resolveAgentTarget(
     return { error: `${agent} webview not found in ${windowGroup.page.title}` };
   }
 
-  return { target: iframeTarget };
+  return { target: iframeTarget, window: windowGroup.page.title };
 }
 
 /**
@@ -905,18 +906,27 @@ function describeSessionError(value: Record<string, unknown>): string {
   return `Claude session history returned: ${error}`;
 }
 
-async function runClaudeSessionScript(
+/** Runs an in-page script that returns an object, such as { error: 'code' } or the data read. */
+export async function runPageScript(
   target: CdpTarget,
-  options: ClaudeSessionScriptOptions
+  script: string,
+  timeoutMs: number
 ): Promise<Record<string, unknown>> {
   return withTargetSocket(target, async (ws) => {
-    const result = await cdpEvaluate(ws, getClaudeSessionScript(options), 1, 20000);
+    const result = await cdpEvaluate(ws, script, 1, timeoutMs);
     const value = getEvaluationValue(result);
     if (!value || typeof value !== "object") {
       return { error: `unexpected_result:${String(value)}` };
     }
     return value as Record<string, unknown>;
   });
+}
+
+function runClaudeSessionScript(
+  target: CdpTarget,
+  options: ClaudeSessionScriptOptions
+): Promise<Record<string, unknown>> {
+  return runPageScript(target, getClaudeSessionScript(options), 20000);
 }
 
 async function selectClaudeSessionInTarget(

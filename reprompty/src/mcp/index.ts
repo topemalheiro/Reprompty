@@ -40,6 +40,10 @@ import {
   listClaudeSessions,
   selectClaudeSession,
 } from "../core/cdp-client.js";
+import { getClaudeModels } from "../core/claude-code.js";
+import { EFFORT_LEVELS, resolveModelChoice } from "../core/claude-models.js";
+import { describePanelState, readClaudePanelModel, setClaudePanelModel } from "../core/claude-panel-model.js";
+import { CDP_PORT_OFF } from "../core/vscode-paths.js";
 import {
   buildSpawnTitleHints,
   findNewWindowCandidates,
@@ -411,6 +415,59 @@ const BUILT_IN_TOOLS: MCPTool[] = [
     },
   },
   {
+    name: "list_claude_models",
+    description:
+      "List the models Claude Code offers this login, read from Claude Code itself (never a fixed list), with the effort levels each one supports. With a window, also shows the model and effort its Claude Code panel uses now.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        connectionId: { type: "string", description: "Connection whose panel to read too (ID or name)" },
+        windowTitle: {
+          type: "string",
+          description: "Window title to match instead of a connection",
+        },
+      },
+    },
+  },
+  {
+    name: "set_claude_model",
+    description:
+      "Switch a Claude Code panel to another model, and optionally another reasoning effort, through the panel's own model picker. Works while the agent is mid-turn. A few seconds later it checks that the switch held and applies it again if the panel went back. The picker also saves the model as Claude Code's default for new sessions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        model: {
+          type: "string",
+          description: "A model from list_claude_models: its value (sonnet, opus, claude-opus-4-6) or its name (Sonnet 5.5)",
+        },
+        effort: { type: "string", description: "low, medium, high, xhigh or max (optional)" },
+        connectionId: { type: "string", description: "Connection whose window to use (ID or name)" },
+        windowTitle: {
+          type: "string",
+          description: "Window title to match instead of a connection",
+        },
+      },
+      required: ["model"],
+    },
+  },
+  {
+    name: "set_claude_effort",
+    description:
+      "Set a Claude Code panel's reasoning effort through its model picker, with the same check and retry as set_claude_model.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        effort: { type: "string", description: "low, medium, high, xhigh or max" },
+        connectionId: { type: "string", description: "Connection whose window to use (ID or name)" },
+        windowTitle: {
+          type: "string",
+          description: "Window title to match instead of a connection",
+        },
+      },
+      required: ["effort"],
+    },
+  },
+  {
     name: "save_task_preset",
     description: "Save the current virtual desktop and VS Code: window layout as a named task preset",
     inputSchema: {
@@ -599,6 +656,18 @@ function parseKdotoolHandle(value: unknown): string | undefined {
     return trimmed;
   }
   return undefined;
+}
+
+/** The window a Claude Code panel tool works on: a connection's window, or windowTitle. */
+function resolvePanelWindow(args: Record<string, unknown>): { windowTitle?: string } | { error: string } {
+  const connectionId = typeof args.connectionId === "string" ? args.connectionId.trim() : "";
+  if (connectionId) {
+    const connection = connectionManager.getConnection(connectionId) || connectionManager.getConnectionByName(connectionId);
+    if (!connection) return { error: `Error: Connection "${connectionId}" not found` };
+    return { windowTitle: (connection.config as VSCodeWindowConfig).windowTitle };
+  }
+  const windowTitle = typeof args.windowTitle === "string" ? args.windowTitle.trim() : "";
+  return windowTitle ? { windowTitle } : {};
 }
 
 function resolveLayoutTarget(
@@ -1391,10 +1460,7 @@ export async function callTool(
             true
           );
         }
-        return textResult(
-          "VS Code's debugging port is off. Turn it on in Reprompty → Setup (or run the setup command), then quit VS Code completely and reopen it.",
-          true
-        );
+        return textResult(CDP_PORT_OFF, true);
       }
 
       return textResult(
@@ -1664,22 +1730,13 @@ export async function callTool(
     case "select_claude_session": {
       const port = getCdpPort();
       if (!port) {
-        return textResult(
-          "VS Code's debugging port is off. Turn it on in Reprompty → Setup (or run the setup command), then quit VS Code completely and reopen it.",
-          true
-        );
+        return textResult(CDP_PORT_OFF, true);
       }
-
-      let windowTitle = typeof args.windowTitle === "string" ? args.windowTitle : undefined;
-      if (typeof args.connectionId === "string" && args.connectionId) {
-        const connection =
-          connectionManager.getConnection(args.connectionId) ||
-          connectionManager.getConnectionByName(args.connectionId);
-        if (!connection) {
-          return textResult(`Error: Connection "${args.connectionId}" not found`, true);
-        }
-        windowTitle = (connection.config as VSCodeWindowConfig).windowTitle;
+      const target = resolvePanelWindow(args);
+      if ("error" in target) {
+        return textResult(target.error, true);
       }
+      const { windowTitle } = target;
 
       if (toolName === "list_claude_sessions") {
         const result = await listClaudeSessions(port, {
@@ -1699,6 +1756,87 @@ export async function callTool(
       return result.success
         ? textResult(`Switched to Claude session "${result.session?.name}" (${result.session?.sessionId})`)
         : textResult(`Failed to switch Claude session: ${result.error}`, true);
+    }
+
+    case "list_claude_models": {
+      const target = resolvePanelWindow(args);
+      if ("error" in target) {
+        return textResult(target.error, true);
+      }
+      const output: Record<string, unknown> = {};
+      try {
+        output.models = (await getClaudeModels()).map(({ value, displayName, description, efforts }) => ({
+          value,
+          displayName,
+          description,
+          efforts,
+        }));
+      } catch (err) {
+        output.models = [];
+        output.modelsError = err instanceof Error ? err.message : String(err);
+      }
+      output.effortLevels = EFFORT_LEVELS;
+      if (target.windowTitle !== undefined) {
+        const port = getCdpPort();
+        const current = port ? await readClaudePanelModel(port, { windowTitle: target.windowTitle }) : null;
+        if (current?.success) {
+          output.panel = { window: current.window, ...current.state };
+        } else {
+          output.panelError = current ? current.error : CDP_PORT_OFF;
+        }
+      }
+      return textResult(JSON.stringify(output, null, 2), Boolean(output.modelsError) && !output.panel);
+    }
+
+    case "set_claude_model":
+    case "set_claude_effort": {
+      const port = getCdpPort();
+      if (!port) {
+        return textResult(CDP_PORT_OFF, true);
+      }
+      const target = resolvePanelWindow(args);
+      if ("error" in target) {
+        return textResult(target.error, true);
+      }
+      const model = toolName === "set_claude_model" && typeof args.model === "string" ? args.model.trim() : "";
+      const effort = typeof args.effort === "string" ? args.effort.trim() : "";
+      if (toolName === "set_claude_model" && !model) {
+        return textResult("Error: model is required", true);
+      }
+      if (toolName === "set_claude_effort" && !effort) {
+        return textResult("Error: effort is required", true);
+      }
+      const models = await getClaudeModels().catch(() => []);
+      const resolved = resolveModelChoice(models, model || undefined, effort || undefined);
+      if ("error" in resolved) {
+        return textResult(`Error: ${resolved.error}`, true);
+      }
+      const result = await setClaudePanelModel(port, {
+        windowTitle: target.windowTitle,
+        choice: resolved.choice,
+        onRecheck: (later) =>
+          console.error(
+            `[Reprompty MCP] ${later.window}: the panel went back after its turn ended; ` +
+              (later.success ? `switched again to ${describePanelState(later.state)}` : `switching again failed: ${later.error}`)
+          ),
+      });
+      if (!result.success) {
+        return textResult(`Failed to switch Claude Code in ${result.window ? `"${result.window}"` : "the window"}: ${result.error}`, true);
+      }
+      const notes: string[] = [];
+      if (result.reverted) {
+        notes.push(`the panel went back after the switch, so it was applied ${result.tries} times`);
+      } else if (result.tries > 1) {
+        notes.push(`the first try didn't take, so it was applied ${result.tries} times`);
+      }
+      if (result.recheckAfterTurn) {
+        notes.push(
+          "the agent is mid-turn: until the new model answers, the model button shows the one that answered last, and Reprompty checks again when the turn ends and switches once more if the panel went back"
+        );
+      }
+      return textResult(
+        `Claude Code in "${result.window}" now uses ${describePanelState(result.state)}${notes.length ? ` (${notes.join("; ")})` : ""}`
+      );
     }
 
     case "save_task_preset": {

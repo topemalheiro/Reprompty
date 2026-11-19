@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { vscodeVariants } from "../core/vscode-paths.js";
+import { claudeCliBinary, claudeExtensionBinary } from "../core/claude-code.js";
+import { findExtensions, vscodeVariants } from "../core/vscode-paths.js";
 import { findExecutable } from "../core/which.js";
 import { configHome, displayPath, isDirectory, isFile, type ActionResult } from "./context.js";
 import { backupFile, commitWrite, getPath, parseJsonc, readTextFile, setJsoncValue, type TextFile } from "./fs-safe.js";
@@ -71,61 +72,9 @@ export function kimiCliHome(): string {
   return path.join(os.homedir(), ".kimi");
 }
 
-function extensionRoots(): string[] {
-  const home = os.homedir();
-  return [
-    path.join(home, ".vscode", "extensions"),
-    path.join(home, ".vscode-insiders", "extensions"),
-    path.join(home, ".vscode-oss", "extensions"),
-    path.join(home, ".var", "app", "com.visualstudio.code", "data", "vscode", "extensions"),
-  ];
-}
-
-function versionOf(name: string, prefix: string): number[] {
-  const match = /^\d+(\.\d+)*/.exec(name.slice(prefix.length));
-  return match ? match[0].split(".").map(Number) : [];
-}
-
-function compareVersions(a: number[], b: number[]): number {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const difference = (a[i] ?? 0) - (b[i] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
-}
-
-/** Installed VS Code extension folders starting with the prefix, newest version first. */
-export function findExtensions(prefix: string): string[] {
-  const found: Array<{ dir: string; version: number[] }> = [];
-  for (const root of extensionRoots()) {
-    let names: string[];
-    try {
-      names = fs.readdirSync(root);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (name.toLowerCase().startsWith(prefix) && /^\d/.test(name.slice(prefix.length))) {
-        found.push({ dir: path.join(root, name), version: versionOf(name, prefix) });
-      }
-    }
-  }
-  return found.sort((a, b) => compareVersions(b.version, a.version)).map((entry) => entry.dir);
-}
-
 /** The claude CLI on PATH, else the one bundled with the newest Claude Code extension. */
 export function findClaudeCli(): string | null {
-  // Without a shell, Windows can't run claude.cmd; only the native claude.exe works.
-  const exe = process.platform === "win32" ? "claude.exe" : "claude";
-  const home = os.homedir();
-  const found =
-    findExecutable(exe) ?? findExecutable(exe, [path.join(home, ".local", "bin"), path.join(home, ".claude", "local")]);
-  if (found) return found;
-  for (const dir of findExtensions("anthropic.claude-code-")) {
-    const bundled = findExecutable(path.join(dir, "resources", "native-binary", exe));
-    if (bundled) return bundled;
-  }
-  return null;
+  return claudeCliBinary() ?? claudeExtensionBinary();
 }
 
 function kiloSettingsFiles(): string[] {

@@ -1,11 +1,11 @@
 ---
 name: reprompty
-description: Open VS Code projects in new windows and on named virtual desktops, arrange windows into layouts, and send prompts to the Claude Code, Codex, Kilo Code and Kimi Code panels in other VS Code windows, using the Reprompty MCP tools. Use when the user asks to open or duplicate a project window, create or rename desktops, apply a layout, prompt or hand work to another agent, continue a specific Claude Code session, save or restore a set of windows, or run one of their Reprompty scripts. Windows 11 and KDE Plasma 6.
+description: Open VS Code projects in new windows and on named virtual desktops, arrange windows into layouts, and send prompts to the Claude Code, Codex, Kilo Code and Kimi Code panels in other VS Code windows, using the Reprompty MCP tools. Use when the user asks to open or duplicate a project window, create or rename desktops, apply a layout, prompt or hand work to another agent, continue a specific Claude Code session, change a Claude Code panel's model or reasoning effort, save or restore a set of windows, or run one of their Reprompty scripts. Windows 11 and KDE Plasma 6.
 ---
 
 # Reprompty
 
-Reprompty is a desktop app and MCP server for Windows 11 and KDE Plasma 6. Its tools let you see the user's VS Code windows and the AI agent panels in each one, open projects in new windows on named virtual desktops, move windows into layout slots, and type prompts into the Claude Code, Codex, Kilo Code and Kimi Code panels of other windows. The app doesn't need to be open: your agent runs its own copy of the MCP server.
+Reprompty is a desktop app and MCP server for Windows 11 and KDE Plasma 6. Its tools let you see the user's VS Code windows and the AI agent panels in each one, open projects in new windows on named virtual desktops, move windows into layout slots, type prompts into the Claude Code, Codex, Kilo Code and Kimi Code panels of other windows, and switch a Claude Code panel's model or effort. The app doesn't need to be open: your agent runs its own copy of the MCP server.
 
 ## Before you start
 
@@ -36,6 +36,13 @@ Reprompty is a desktop app and MCP server for Windows 11 and KDE Plasma 6. Its t
 2. `send_prompt` with `session` set to the session ID, or its name or a unique part of it. Reprompty switches the panel to that session first and refuses to send if the switch didn't happen. If a name matches several sessions, the call fails and lists their IDs: retry with one of them.
 
 `select_claude_session` switches the panel without sending anything.
+
+### Change a Claude Code agent's model or effort
+
+1. `list_claude_models` lists the models Claude Code offers, with each one's `efforts`. Pass `connectionId` or `windowTitle` to also see the panel's current model and effort.
+2. `set_claude_model` with `model` (a `value` such as `sonnet`, or a name such as `Sonnet 5.5`) and optionally `effort`, or `set_claude_effort` with `effort` (`low`, `medium`, `high`, `xhigh` or `max`).
+
+Both work while the agent is mid-turn. They check three seconds later that the switch held and switch again if the panel went back; a switch made mid-turn is checked once more when the turn ends. The picker also saves the model as Claude Code's default for new sessions: say so when you report the switch.
 
 ### Same prompt to several windows
 
@@ -92,6 +99,9 @@ Full reference: https://github.com/topemalheiro/Reprompty/blob/main/docs/mcp-too
 | `daisy_chain` | Sends several prompts in order | `prompts`; `continueOnError` |
 | `list_claude_sessions` | Lists the sessions in a Claude Code panel's history | `connectionId` or `windowTitle`; `query` |
 | `select_claude_session` | Switches a Claude Code panel to a session without sending | `session`; `connectionId` or `windowTitle` |
+| `list_claude_models` | Lists Claude Code's models and their effort levels, and optionally a panel's current model | `connectionId` or `windowTitle` |
+| `set_claude_model` | Switches a Claude Code panel's model, and optionally its effort | `model`; `effort`; `connectionId` or `windowTitle` |
+| `set_claude_effort` | Sets a Claude Code panel's reasoning effort | `effort`; `connectionId` or `windowTitle` |
 | `save_task_preset` | Saves desktops and open project windows under a name | `name` |
 | `load_task_preset` | Reopens a saved set of desktops and windows | `name` |
 | `list_task_presets` | Lists saved presets | none |
@@ -104,7 +114,7 @@ Any other tool in your list whose name comes from the user's scripts is a script
 
 ## Platform notes
 
-- **Windows 11:** the virtual desktop tools need the VirtualDesktop PowerShell module, which `npm run setup` installs. `duplicate_workspace_in_new_window` isn't available yet.
+- **Windows 11:** the virtual desktop tools need the VirtualDesktop PowerShell module, which `npm run setup` installs. `duplicate_workspace_in_new_window` isn't available yet, and `list_claude_models`, `set_claude_model` and `set_claude_effort` aren't tested there yet.
 - **KDE Plasma 6:** Reprompty uses `kdotool` and `qdbus6`; layouts also use `python3` and `kscreen-doctor`. If a tool call ever changes the desktop, the server switches the user back.
 - **Not supported:** GNOME and other Linux desktops, and macOS.
 
@@ -121,6 +131,9 @@ Any other tool in your list whose name comes from the user's scripts is a script
 | `Slot "..." not found` | Use a letter or name from `list_layout_slots`. |
 | `Unable to isolate a unique spawned VS Code window` | No single new window appeared: the folder may already be open (VS Code then brings that window up instead), or several windows opened at once. Run `detect_windows` and use the window's handle with `apply_layout`. |
 | `More than one Claude session matches` | Retry with the session ID from the list. |
+| `Unknown model`, `doesn't offer ... effort` or `has no effort setting` | Use a `value` from `list_claude_models` and one of its `efforts`, or leave `effort` out. |
+| `The panel still shows ... after 2 tries` | The switch didn't hold. Call `list_claude_models` with the same window to see what the panel shows now, tell the user, and try once more only if they want. |
+| `Something else changed the panel` | Someone, probably the user, picked another model during the switch. Ask before switching again. |
 | Desktop tools fail on Windows | The VirtualDesktop module is missing: the user runs `npm run setup` (or `Install-Module VirtualDesktop -Scope CurrentUser`). |
 | A saved folder, connection or script tool is missing | The server loads them when it starts: ask the user to restart Reprompty's MCP server. |
 

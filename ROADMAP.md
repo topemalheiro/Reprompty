@@ -20,7 +20,7 @@ The main goal on KDE Plasma, where Reprompty works best. One agent sets up your 
 
 ### Usage throttle
 
-A fader sets how much of an agent's 5-hour usage window it may use. Past that point Reprompty reacts the way you choose: it lowers the reasoning effort, switches to another model, pauses, or waits for the reset and carries on. The fader also works with other windows, such as weekly limits.
+Claude Code's part works now: the Accounts tab shows the 5-hour usage, and past a threshold Reprompty switches every Claude Code panel to another model or effort. Still to come: other reactions (pause, or wait for the reset and carry on), the other agents, and other windows such as weekly limits.
 
 **How:** read the usage figures each agent already shows or logs (Codex, for example, writes its rate-limit status to its session logs), then change the effort or the model through the agent's own controls or settings. Some of these sources are undocumented and may change.
 

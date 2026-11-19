@@ -2,17 +2,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { appResource } from "../core/resources.js";
+import { findExtensions } from "../core/vscode-paths.js";
 import { displayPath, isDirectory, isFile, type ActionResult } from "./context.js";
 import { backupFile, copyFileAtomic, isSymlink, sha256 } from "./fs-safe.js";
-import {
-  CLIENT_LABELS,
-  claudeHome,
-  codexHome,
-  findExtensions,
-  isClientInstalled,
-  kimiCliHome,
-  kimiCodeHome,
-} from "./clients.js";
+import { CLIENT_LABELS, claudeHome, codexHome, isClientInstalled, kimiCliHome, kimiCodeHome } from "./clients.js";
 
 export type SkillAgent = "claude" | "codex" | "kimi-code" | "kimi-cli" | "kilo";
 /** unknown: the file exists but this install has no skill file to compare it with */

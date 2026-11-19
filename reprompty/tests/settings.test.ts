@@ -74,3 +74,20 @@ describe("settings", () => {
     expect(readSettings()).toEqual({});
   });
 });
+
+describe("usage throttle setting", () => {
+  it("keeps a valid throttle", () => {
+    writeSettings({ usageThrottle: { enabled: true, threshold: 85, model: "sonnet", effort: "high" } });
+    expect(readSettings().usageThrottle).toEqual({ enabled: true, threshold: 85, model: "sonnet", effort: "high" });
+  });
+
+  it("repairs bad values instead of dropping the setting", () => {
+    writeRaw(JSON.stringify({ usageThrottle: { enabled: "yes", threshold: 250, model: "  ", effort: "Extra high" } }));
+    expect(readSettings().usageThrottle).toEqual({ enabled: false, threshold: 80, effort: "xhigh" });
+  });
+
+  it("drops a throttle that isn't an object", () => {
+    writeRaw(JSON.stringify({ usageThrottle: 80, cdpPort: 9222 }));
+    expect(readSettings()).toEqual({ cdpPort: 9222 });
+  });
+});

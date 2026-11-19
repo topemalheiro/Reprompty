@@ -87,6 +87,10 @@ export function readArgvPort(argvPath: string): string | null {
   return null;
 }
 
+/** What to tell the user when no VS Code has its debugging port on */
+export const CDP_PORT_OFF =
+  "VS Code's debugging port is off. Turn it on with Reprompty's setup command (npm run setup -- cdp in the reprompty folder), then quit VS Code completely and reopen it.";
+
 /**
  * The port of the most recently started VS Code with a debugging port, else
  * the port set in argv.json.
@@ -114,4 +118,46 @@ export function getCdpPort(): number | null {
     if (port !== null) return port;
   }
   return null;
+}
+
+function extensionRoots(): string[] {
+  const home = os.homedir();
+  return [
+    path.join(home, ".vscode", "extensions"),
+    path.join(home, ".vscode-insiders", "extensions"),
+    path.join(home, ".vscode-oss", "extensions"),
+    path.join(home, ".var", "app", "com.visualstudio.code", "data", "vscode", "extensions"),
+  ];
+}
+
+function versionOf(name: string, prefix: string): number[] {
+  const match = /^\d+(\.\d+)*/.exec(name.slice(prefix.length));
+  return match ? match[0].split(".").map(Number) : [];
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const difference = (a[i] ?? 0) - (b[i] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+/** Installed VS Code extension folders starting with the prefix, newest version first. */
+export function findExtensions(prefix: string): string[] {
+  const found: Array<{ dir: string; version: number[] }> = [];
+  for (const root of extensionRoots()) {
+    let names: string[];
+    try {
+      names = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (name.toLowerCase().startsWith(prefix) && /^\d/.test(name.slice(prefix.length))) {
+        found.push({ dir: path.join(root, name), version: versionOf(name, prefix) });
+      }
+    }
+  }
+  return found.sort((a, b) => compareVersions(b.version, a.version)).map((entry) => entry.dir);
 }

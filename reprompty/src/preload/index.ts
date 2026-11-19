@@ -82,6 +82,18 @@ contextBridge.exposeInMainWorld("electronAPI", {
   graphitiStatus: () => ipcRenderer.invoke("graphiti-status"),
   setGraphitiComposeDir: (dir: string) => ipcRenderer.invoke("graphiti-set-compose-dir", dir),
 
+  // Claude Code account, 5-hour usage and the usage throttle
+  getClaudeUsage: () => ipcRenderer.invoke("claude-usage-get"),
+  refreshClaudeUsage: () => ipcRenderer.invoke("claude-usage-refresh"),
+  setClaudeUsageViewing: (viewing: boolean) => ipcRenderer.invoke("claude-usage-viewing", viewing),
+  setUsageThrottle: (patch: unknown) => ipcRenderer.invoke("claude-usage-set-throttle", patch),
+  onClaudeUsageUpdated: (callback: (state: unknown) => void) => {
+    ipcRenderer.on("claude-usage-updated", (_event, state) => callback(state));
+  },
+  removeClaudeUsageListeners: () => {
+    ipcRenderer.removeAllListeners("claude-usage-updated");
+  },
+
   // Generic MCP tool runner (for save/load task presets, etc.)
   runMcpTool: (toolName: string, args?: Record<string, unknown>) =>
     ipcRenderer.invoke("run-mcp-tool", toolName, args || {}),

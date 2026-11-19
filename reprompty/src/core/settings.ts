@@ -1,25 +1,48 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { parseUsageThrottle, type UsageThrottle } from "./usage-throttle.js";
 
 export interface RepromptySettings {
   cdpPort?: number;
   graphitiComposeDir?: string;
+  usageThrottle?: UsageThrottle;
+}
+
+export function repromptyDir(): string {
+  return path.join(os.homedir(), ".reprompty");
 }
 
 export function settingsPath(): string {
-  return path.join(os.homedir(), ".reprompty", "settings.json");
+  return path.join(repromptyDir(), "settings.json");
+}
+
+/** The parsed JSON in a file, or undefined when it is missing or isn't JSON. */
+export function readJsonFile(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf-8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes through a temporary file, so a reader never sees a half-written file. */
+export function writeJsonFile(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", "utf-8");
+    fs.renameSync(temp, file);
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
 }
 
 // Never cached: the app and the MCP server both read and write this file.
 // Unknown keys are kept so writeSettings doesn't drop them.
 export function readSettings(): RepromptySettings {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(settingsPath(), "utf-8"));
-  } catch {
-    return {};
-  }
+  const parsed = readJsonFile(settingsPath());
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
 
   const settings = { ...parsed } as Record<string, unknown>;
@@ -30,21 +53,15 @@ export function readSettings(): RepromptySettings {
   if (typeof settings.graphitiComposeDir !== "string" || !settings.graphitiComposeDir) {
     delete settings.graphitiComposeDir;
   }
+  const throttle = parseUsageThrottle(settings.usageThrottle);
+  if (throttle) settings.usageThrottle = throttle;
+  else delete settings.usageThrottle;
   return settings as RepromptySettings;
 }
 
 /** Merge the patch into settings.json (a key set to undefined is removed). */
 export function writeSettings(patch: Partial<RepromptySettings>): RepromptySettings {
-  const file = settingsPath();
   const merged: RepromptySettings = { ...readSettings(), ...patch };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(temp, JSON.stringify(merged, null, 2) + "\n", "utf-8");
-    fs.renameSync(temp, file);
-  } catch (err) {
-    fs.rmSync(temp, { force: true });
-    throw err;
-  }
+  writeJsonFile(settingsPath(), merged);
   return merged;
 }

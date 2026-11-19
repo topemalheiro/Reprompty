@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import ScriptsTab from "./ScriptsTab";
 import PortainerTab from "./PortainerTab";
 import LlamaCppTab from "./LlamaCppTab";
+import AccountsTab from "./AccountsTab";
+import type { UsageState } from "../core/usage-watcher";
+import type { UsageThrottle } from "../core/usage-throttle";
 
 interface DetectedWindow {
   pid: number;
@@ -117,6 +120,13 @@ interface ElectronAPI {
   // Generic MCP tool runner
   runMcpTool: (toolName: string, args?: Record<string, unknown>) => Promise<string>;
 
+  getClaudeUsage: () => Promise<UsageState>;
+  refreshClaudeUsage: () => Promise<UsageState>;
+  setClaudeUsageViewing: (viewing: boolean) => Promise<UsageState>;
+  setUsageThrottle: (patch: Partial<UsageThrottle>) => Promise<UsageState>;
+  onClaudeUsageUpdated: (callback: (state: UsageState) => void) => void;
+  removeClaudeUsageListeners: () => void;
+
   pickPath: (opts?: {
     directory?: boolean;
     filters?: Array<{ name: string; extensions: string[] }>;
@@ -183,7 +193,7 @@ function Mascot() {
 }
 
 function App() {
-  const [activeTab, setActiveTab] = useState<"windows" | "send" | "spawn" | "scripts" | "portainer" | "llamacpp">("windows");
+  const [activeTab, setActiveTab] = useState<"windows" | "send" | "spawn" | "scripts" | "portainer" | "llamacpp" | "accounts">("windows");
   const [detectedWindows, setDetectedWindows] = useState<DetectedWindow[]>([]);
   const [spawnTargets, setSpawnTargets] = useState<SpawnTarget[]>([]);
   const [virtualDesktops, setVirtualDesktops] = useState<VirtualDesktopInfo[]>([]);
@@ -560,6 +570,7 @@ function App() {
           ["scripts", "Scripts"],
           ["portainer", "Portainer"],
           ["llamacpp", "Llama.cpp"],
+          ["accounts", "Accounts"],
         ] as const).map(([id, label]) => (
           <button
             key={id}
@@ -875,6 +886,7 @@ function App() {
 
         {activeTab === "portainer" && <PortainerTab />}
         {activeTab === "llamacpp" && <LlamaCppTab />}
+        {activeTab === "accounts" && <AccountsTab />}
 
         {status && <div style={styles.status}>{status}</div>}
       </main>

@@ -20,6 +20,7 @@ import { getCdpWindowSignature } from "../core/cdp-client.js";
 import type { VSCodeWindowConfig } from "../core/connection-manager.js";
 import { findExecutable } from "../core/which.js";
 import { readSettings, writeSettings } from "../core/settings.js";
+import { setupClaudeUsage } from "./claude-usage.js";
 import * as platform from "../platform/index.js";
 
 // CRITICAL EARLY LOG - write directly to stderr to bypass any console override
@@ -309,6 +310,11 @@ scriptManager.on("script-status-changed", (data: any) => {
   mainWindow?.webContents?.send("script-status-changed", data);
 });
 
+// Claude Code account, 5-hour usage and the usage throttle (the Accounts tab)
+const claudeUsage = setupClaudeUsage(electron.ipcMain, (state) => {
+  mainWindow?.webContents?.send("claude-usage-updated", state);
+});
+
 // App lifecycle
 electron.app.whenReady().then(() => {
   console.log("=== APP READY ===");
@@ -461,6 +467,8 @@ electron.app.whenReady().then(() => {
   } else {
     startWindowWatch();
   }
+
+  claudeUsage.start();
 });
 
 // Keep the Windows tab current without polling KWin: watch VS Code's CDP target
@@ -1342,6 +1350,7 @@ electron.app.on("certificate-error", (event: any, _webContents: any, url: string
 
 // Clean shutdown - stop all scripts
 electron.app.on("before-quit", () => {
+  claudeUsage.stop();
   try {
     scriptManager.stopAll();
   } catch {
