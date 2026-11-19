@@ -84,7 +84,7 @@ export function isCurrentUsage(usage: ClaudeUsage | null, now: number): usage is
 
 /** The lowest threshold an unticked throttle may have: the usage itself. */
 export function thresholdFloor(usagePercent: number): number {
-  return Math.min(100, Math.max(1, Math.floor(usagePercent)));
+  return Math.max(1, Math.floor(usagePercent));
 }
 
 /**
