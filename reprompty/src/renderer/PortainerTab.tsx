@@ -7,6 +7,48 @@ export default function PortainerTab() {
   const [graphitiRunning, setGraphitiRunning] = useState(false);
   const [graphitiMessage, setGraphitiMessage] = useState("");
   const [graphitiDir, setGraphitiDir] = useState<string | null>(null);
+  const [showAuthForm, setShowAuthForm] = useState(false);
+  const [authUsername, setAuthUsername] = useState("admin");
+  const [authPassword, setAuthPassword] = useState("");
+  const [autoLogin, setAutoLogin] = useState(false);
+  const [hasSavedAuth, setHasSavedAuth] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+  const autoLoginAttemptedRef = useRef(false);
+
+  const loadAuthStatus = async () => {
+    try {
+      const s = await window.electronAPI.portainerGetAuthStatus();
+      setHasSavedAuth(Boolean(s.hasCredentials));
+      if (s.username) setAuthUsername(s.username);
+      setAutoLogin(Boolean(s.autoLogin));
+    } catch {
+      // ignore
+    }
+  };
+
+  const tryAutoLogin = async (manual = false) => {
+    const webview = webviewRef.current as any;
+    if (!webview || typeof webview.getWebContentsId !== "function") return;
+    if (!manual && autoLoginAttemptedRef.current) return;
+    if (!manual) autoLoginAttemptedRef.current = true;
+    try {
+      const id = webview.getWebContentsId();
+      const res = await window.electronAPI.portainerAutoLoginWebview(id);
+      if (res?.success) {
+        setAuthMessage("Auto-login submitted");
+      } else if (manual && res?.error) {
+        setAuthMessage(res.error);
+      } else if (manual && res?.state === "not_login_page") {
+        setAuthMessage("Already signed in (login form not shown)");
+      }
+    } catch (err) {
+      if (manual) setAuthMessage(`Auto-login failed: ${err}`);
+    }
+  };
+
+  useEffect(() => {
+    void loadAuthStatus();
+  }, []);
 
   useEffect(() => {
     const webview = webviewRef.current;
@@ -19,6 +61,8 @@ export default function PortainerTab() {
 
     const handleLoadStop = () => {
       setIsLoading(false);
+      // Small delay lets Portainer's SPA mount the login form before probing.
+      setTimeout(() => void tryAutoLogin(false), 600);
     };
 
     const handleFailLoad = (event: Event) => {
@@ -105,7 +149,34 @@ export default function PortainerTab() {
   };
 
   const handleReload = () => {
+    autoLoginAttemptedRef.current = false;
     webviewRef.current?.reload();
+  };
+
+  const handleSaveAuth = async () => {
+    setAuthMessage("");
+    const res = await window.electronAPI.portainerSaveAuth({
+      username: authUsername,
+      password: authPassword || undefined,
+      autoLogin,
+    });
+    if (res?.success) {
+      setAuthPassword("");
+      setHasSavedAuth(true);
+      setAuthMessage("Saved (readable only by your user).");
+      autoLoginAttemptedRef.current = false;
+      if (autoLogin) void tryAutoLogin(true);
+    } else {
+      setAuthMessage(res?.error || "Failed to save credentials");
+    }
+  };
+
+  const handleClearAuth = async () => {
+    await window.electronAPI.portainerClearAuth();
+    setHasSavedAuth(false);
+    setAutoLogin(false);
+    setAuthPassword("");
+    setAuthMessage("Cleared saved login");
   };
 
   const handleOpenExternal = () => {
@@ -120,6 +191,12 @@ export default function PortainerTab() {
           {isLoading && <span style={styles.loadingText}>Loading…</span>}
         </div>
         <div style={styles.headerActions}>
+          <button
+            style={styles.secondaryBtn}
+            onClick={() => setShowAuthForm((prev) => !prev)}
+          >
+            {autoLogin && hasSavedAuth ? "Auto-login: On" : "Auto-login"}
+          </button>
           <button style={styles.btn} onClick={handleReload}>
             Reload
           </button>
@@ -128,6 +205,52 @@ export default function PortainerTab() {
           </button>
         </div>
       </div>
+
+      {showAuthForm && (
+        <div style={styles.serviceBar}>
+          <div style={{ ...styles.serviceBarLeft, flexWrap: "wrap" }}>
+            <input
+              style={styles.authInput}
+              placeholder="Username (e.g. admin)"
+              value={authUsername}
+              onChange={(e) => setAuthUsername(e.target.value)}
+            />
+            <input
+              style={styles.authInput}
+              type="password"
+              placeholder={hasSavedAuth ? "Password (saved; leave blank to keep)" : "Password"}
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+            />
+            <label style={styles.authCheck}>
+              <input
+                type="checkbox"
+                checked={autoLogin}
+                onChange={(e) => setAutoLogin(e.target.checked)}
+              />
+              <span>Auto sign-in</span>
+            </label>
+            {authMessage && <span style={styles.serviceMessage}>{authMessage}</span>}
+          </div>
+          <div style={styles.serviceBarRight}>
+            <button style={styles.btn} onClick={() => void handleSaveAuth()}>
+              Save
+            </button>
+            <button
+              style={styles.secondaryBtn}
+              onClick={() => void tryAutoLogin(true)}
+              disabled={!hasSavedAuth}
+            >
+              Sign in now
+            </button>
+            {hasSavedAuth && (
+              <button style={styles.secondaryBtn} onClick={() => void handleClearAuth()}>
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {error && <div style={styles.errorBanner}>{error}</div>}
 
@@ -296,6 +419,23 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: "11px",
     color: "#aaa",
     fontStyle: "italic",
+  },
+  authInput: {
+    padding: "6px 10px",
+    background: "#171717",
+    border: "1px solid #3d3d3d",
+    borderRadius: "4px",
+    color: "#fff",
+    fontSize: "12px",
+    width: "190px",
+  },
+  authCheck: {
+    display: "flex",
+    alignItems: "center",
+    gap: "6px",
+    fontSize: "12px",
+    color: "#ddd",
+    cursor: "pointer",
   },
   webviewWrap: {
     flex: 1,

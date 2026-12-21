@@ -4,7 +4,7 @@ import { stripEditorSuffix } from "./editor-titles.js";
 
 const WS = WebSocketLib;
 
-export type AgentKind = "claude-code" | "codex" | "kilo-code" | "kimi-code" | "unknown";
+export type AgentKind = "claude-code" | "codex" | "kilo-code" | "kimi-code" | "antigravity" | "unknown";
 
 export interface CdpTarget {
   id: string;
@@ -23,12 +23,32 @@ export interface CdpWindowTargetGroup {
 export interface WindowAgentState {
   pageTitle: string;
   activeAgent: AgentKind;
-  availableAgents: AgentKind[];
+  availableAgents: Array<Exclude<AgentKind, "unknown">>;
+  /** True for popped-out/floating VS Code editor tab windows (about:blank auxiliary pages). */
+  isAuxiliary?: boolean;
 }
 
-interface ViewSwitcherProbe {
+export type WorkbenchPart = "auxiliarybar" | "sidebar" | "activitybar" | "panel" | "other";
+
+export interface ViewSwitcherBarProbe {
+  part: WorkbenchPart;
+  visible: boolean;
   activeLabel: string | null;
   labels: string[];
+}
+
+export interface WorkbenchPartHeaderProbe {
+  part: "auxiliarybar" | "sidebar" | "panel";
+  visible: boolean;
+  headerLabel: string | null;
+}
+
+export interface ViewSwitcherProbe {
+  activeLabel?: string | null;
+  labels?: string[];
+  bars?: ViewSwitcherBarProbe[];
+  partHeaders?: WorkbenchPartHeaderProbe[];
+  visibleWebviewUrls?: string[];
 }
 
 interface SendViaAgentOptions {
@@ -55,7 +75,7 @@ function normalizeText(value?: string | null): string {
   return (value ?? "").trim().toLowerCase();
 }
 
-function uniqueAgents(agents: AgentKind[]): AgentKind[] {
+function uniqueAgents(agents: AgentKind[]): Array<Exclude<AgentKind, "unknown">> {
   return Array.from(
     new Set(agents.filter((agent): agent is Exclude<AgentKind, "unknown"> => agent !== "unknown"))
   );
@@ -87,18 +107,25 @@ function windowTitleScore(candidateTitle: string, windowTitle: string): number {
 }
 
 export function mapAgentLabelToKind(label?: string | null): AgentKind {
-  const normalized = normalizeText(label);
-  if (normalized === "claude code") {
+  const base = normalizeText(label)
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .replace(/\s+section$/, "")
+    .replace(/(?:\s+-\s+|\s*,\s+).+$/, "")
+    .trim();
+  if (base === "claude code") {
     return "claude-code";
   }
-  if (normalized === "codex") {
+  if (base === "codex" || base === "openai codex") {
     return "codex";
   }
-  if (normalized === "kilo code") {
+  if (base === "kilo code") {
     return "kilo-code";
   }
-  if (normalized === "kimi code") {
+  if (base === "kimi code") {
     return "kimi-code";
+  }
+  if (base === "antigravity" || base === "google antigravity") {
+    return "antigravity";
   }
   return "unknown";
 }
@@ -111,7 +138,7 @@ export function mapTargetUrlToAgent(url?: string | null): AgentKind {
   if (normalized.includes("extensionid=anthropic.claude-code")) {
     return "claude-code";
   }
-  if (normalized.includes("extensionid=openai.chatgpt")) {
+  if (normalized.includes("extensionid=openai.chatgpt") || normalized.includes("extensionid=openai.codex")) {
     return "codex";
   }
   if (normalized.includes("extensionid=kilocode.kilo-code")) {
@@ -119,6 +146,9 @@ export function mapTargetUrlToAgent(url?: string | null): AgentKind {
   }
   if (normalized.includes("extensionid=kimicode.kimi-code") || normalized.includes("extensionid=moonshot-ai.kimi-code")) {
     return "kimi-code";
+  }
+  if (normalized.includes("extensionid=google.google-antigravity") || normalized.includes("extensionid=google.antigravity")) {
+    return "antigravity";
   }
   return "unknown";
 }
@@ -197,7 +227,11 @@ function findAgentIframeTarget(
   agent: Exclude<AgentKind, "unknown">
 ): CdpTarget | null {
   const exact = group.iframes.find((target) => mapTargetUrlToAgent(target.url) === agent);
-  if (exact) return exact;
+  if (exact) {
+    // Antigravity hosts its chat UI inside a cross-origin child iframe target.
+    const nestedChild = group.iframes.find((target) => target.parentId === exact.id);
+    return nestedChild ?? exact;
+  }
   // Fallback: if only one iframe exists, assume it's the active agent's webview
   // (handles cases where the extension URL doesn't match our hardcoded patterns)
   if (group.iframes.length === 1) return group.iframes[0];
@@ -233,25 +267,49 @@ export async function getCdpTargets(port: number): Promise<CdpTarget[]> {
 }
 
 /**
- * Cheap fingerprint of the open editor windows and their agent webviews: one
- * HTTP request to VS Code, no KWin traffic. Only the workspace part of each
- * title is kept, so switching files inside a window doesn't count as a change.
+ * Cheap fingerprint of the open editor windows, their agent webviews, and
+ * which agent tab is currently active in each window: localhost CDP only,
+ * zero KWin/D-Bus traffic. Switching files inside a window doesn't count as a
+ * change, while switching agent tabs (e.g. Claude Code -> Codex -> Antigravity)
+ * does so the UI badge updates automatically.
  */
+/** Popped-out / floating VS Code editor tab windows open as about:blank auxiliary pages. */
+export function isAuxiliaryEditorPage(target: Pick<CdpTarget, "url">): boolean {
+  return (target.url || "").trim().toLowerCase() === "about:blank";
+}
+
 export async function getCdpWindowSignature(port: number): Promise<string> {
   const targets = await getCdpTargets(port);
-  return targets
-    .filter(
-      (target) =>
-        target.type === "page" ||
-        (target.type === "iframe" && mapTargetUrlToAgent(target.url) !== "unknown")
-    )
-    .map((target) => {
-      if (target.type !== "page") return target.id;
-      const workspace = stripEditorSuffix(target.title).split(" - ").pop() ?? "";
-      return `${target.id}:${workspace}`;
-    })
-    .sort()
-    .join("|");
+  const groups = groupTargetsByPage(targets).filter((group) => !isAuxiliaryEditorPage(group.page));
+  const parts: string[] = [];
+
+  for (const group of groups) {
+    const workspace = stripEditorSuffix(group.page.title).split(" - ").pop() ?? "";
+    let state: WindowAgentState;
+    try {
+      const probe = await probeViewSwitcher(group);
+      state = buildWindowAgentState(group, probe);
+    } catch {
+      const availableAgents = uniqueAgents(
+        group.iframes.map((target) => mapTargetUrlToAgent(target.url))
+      );
+      state = {
+        pageTitle: group.page.title,
+        activeAgent: availableAgents[0] ?? "unknown",
+        availableAgents,
+      };
+    }
+    const agentFrames = group.iframes
+      .filter((frame) => mapTargetUrlToAgent(frame.url) !== "unknown")
+      .map((frame) => frame.id)
+      .sort()
+      .join(",");
+    parts.push(
+      `${group.page.id}:${workspace}:${state.activeAgent}:${state.availableAgents.join(",")}:${agentFrames}`
+    );
+  }
+
+  return parts.sort().join("|");
 }
 
 export function cdpSend<T = Record<string, unknown>>(
@@ -340,110 +398,249 @@ export async function withTargetSocket<T>(
   }
 }
 
-async function probeViewSwitcher(group: CdpWindowTargetGroup): Promise<ViewSwitcherProbe> {
-  return withTargetSocket(group.page, async (ws) => {
-    const result = await cdpEvaluate(
-      ws,
-      `
-      (() => {
-        function findContainer() {
-          const selectors = [
-            'ul.actions-container[aria-label="Active View Switcher"]',
-            '.composite-bar .actions-container',
-            '[aria-label="Active View Switcher"]',
-            '.composite-bar',
-            '.activitybar .actions-container',
-            '.sidebar .composite-bar',
-          ];
-          for (const selector of selectors) {
-            const el = document.querySelector(selector);
-            if (el) return el;
-          }
-          return null;
-        }
-
-        function getLabel(item) {
-          const labelNode = item.querySelector('.action-label');
-          return (
-            labelNode?.getAttribute('aria-label') ||
-            labelNode?.getAttribute('title') ||
-            labelNode?.textContent?.trim() ||
-            item.getAttribute('aria-label') ||
-            item.getAttribute('title') ||
-            item.getAttribute('data-title') ||
-            ''
-          );
-        }
-
-        function isSelected(item) {
-          return (
-            item.classList.contains('checked') ||
-            item.getAttribute('aria-selected') === 'true' ||
-            item.classList.contains('active') ||
-            item.getAttribute('aria-current') === 'true' ||
-            item.querySelector('.active') !== null
-          );
-        }
-
-        const container = findContainer();
-        if (!container) {
-          return { activeLabel: null, labels: [] };
-        }
-
-        const items = Array.from(container.querySelectorAll('li.action-item, .action-item'));
-        const labels = items
-          .map((item) => {
-            const label = getLabel(item);
-            const selected = isSelected(item);
-            return label ? { label, selected } : null;
-          })
-          .filter((item) => Boolean(item));
-
-        // If nothing reported itself selected, treat the first item as active.
-        // VS Code:'s side-panel switcher usually keeps one tab active.
-        let active = labels.find((item) => item.selected)?.label ?? null;
-        if (!active && labels.length > 0) {
-          active = labels[0].label;
-        }
-
-        return {
-          activeLabel: active,
-          labels: labels.map((item) => item.label),
-        };
-      })()
-      `,
-      1
-    );
-
-    const value = getEvaluationValue(result);
-    if (!value || typeof value !== "object") {
-      return { activeLabel: null, labels: [] };
+export function getViewSwitcherProbeScript(): string {
+  return `
+  (() => {
+    function partName(el) {
+      let cur = el;
+      while (cur) {
+        const id = cur.id || '';
+        if (id === 'workbench.parts.auxiliarybar') return 'auxiliarybar';
+        if (id === 'workbench.parts.sidebar') return 'sidebar';
+        if (id === 'workbench.parts.activitybar') return 'activitybar';
+        if (id === 'workbench.parts.panel') return 'panel';
+        if (id === 'workbench.parts.editor') return 'editor';
+        cur = cur.parentElement;
+      }
+      return 'other';
     }
 
-    const probe = value as { activeLabel?: unknown; labels?: unknown };
-    return {
-      activeLabel:
-        typeof probe.activeLabel === "string" ? probe.activeLabel : null,
-      labels: Array.isArray(probe.labels)
-        ? probe.labels.filter((item): item is string => typeof item === "string")
-        : [],
-    };
+    function isRectVisible(el) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return true;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }
+
+    function getLabel(item) {
+      const labelNode = item.querySelector('.action-label');
+      return (
+        labelNode?.getAttribute('aria-label') ||
+        labelNode?.getAttribute('title') ||
+        labelNode?.textContent?.trim() ||
+        item.getAttribute('aria-label') ||
+        item.getAttribute('title') ||
+        item.getAttribute('data-title') ||
+        ''
+      );
+    }
+
+    function isSelected(item) {
+      return (
+        item.classList.contains('checked') ||
+        item.getAttribute('aria-selected') === 'true' ||
+        item.classList.contains('active') ||
+        item.getAttribute('aria-current') === 'true' ||
+        item.querySelector('.active') !== null
+      );
+    }
+
+    const selectors = [
+      'ul.actions-container[aria-label="Active View Switcher"]',
+      '.composite-bar .actions-container',
+      '[aria-label="Active View Switcher"]',
+      '.activitybar .actions-container',
+      '.sidebar .composite-bar',
+    ];
+    const seen = new Set();
+    const containers = [];
+    for (const selector of selectors) {
+      for (const el of Array.from(document.querySelectorAll(selector))) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        containers.push(el);
+      }
+    }
+
+    const bars = [];
+    for (const container of containers) {
+      const part = partName(container);
+      if (part === 'editor') continue;
+      const rawItems = Array.from(container.querySelectorAll('li.action-item, .action-item'))
+        .filter((item) => !item.classList.contains('menu-entry'));
+      const items = rawItems
+        .map((item) => {
+          const label = getLabel(item);
+          return label ? { label, selected: isSelected(item) } : null;
+        })
+        .filter(Boolean);
+      if (items.length === 0) continue;
+      const visible = isRectVisible(container);
+      let activeLabel = items.find((item) => item.selected)?.label ?? null;
+      if (!activeLabel && visible && items.length === 1) {
+        activeLabel = items[0].label;
+      }
+      bars.push({
+        part,
+        visible,
+        activeLabel,
+        labels: items.map((item) => item.label),
+      });
+    }
+
+    const partHeaders = ['auxiliarybar', 'sidebar', 'panel'].map((part) => {
+      const el = document.getElementById('workbench.parts.' + part);
+      if (!el) return { part, visible: false, headerLabel: null };
+      const visible = isRectVisible(el);
+      const titleNode = el.querySelector('.composite.title .title-label h2, .composite.title h2, .title-label');
+      let headerLabel = (
+        titleNode?.textContent?.trim() ||
+        titleNode?.getAttribute('title') ||
+        titleNode?.getAttribute('aria-label') ||
+        ''
+      ) || null;
+      if (!headerLabel) {
+        const pane = el.querySelector('.pane-header[aria-expanded="true"], .pane-header');
+        headerLabel = (pane?.getAttribute('aria-label') || pane?.textContent?.trim() || '') || null;
+      }
+      return { part, visible, headerLabel };
+    });
+
+    const visibleWebviewUrls = Array.from(document.querySelectorAll('iframe.webview, iframe'))
+      .filter((frame) => {
+        const src = frame.getAttribute('src') || '';
+        if (!src) return false;
+        const style = typeof getComputedStyle === 'function' ? getComputedStyle(frame) : frame.style;
+        if (style && (style.visibility === 'hidden' || style.display === 'none')) return false;
+        return isRectVisible(frame);
+      })
+      .map((frame) => frame.getAttribute('src') || '');
+
+    return { bars, partHeaders, visibleWebviewUrls };
+  })()
+  `;
+}
+
+function sanitizeViewSwitcherProbe(value: unknown): ViewSwitcherProbe {
+  if (!value || typeof value !== "object") {
+    return { bars: [], partHeaders: [], visibleWebviewUrls: [] };
+  }
+  const raw = value as Record<string, unknown>;
+  const validParts = new Set(["auxiliarybar", "sidebar", "activitybar", "panel", "other"]);
+  const bars: ViewSwitcherBarProbe[] = Array.isArray(raw.bars)
+    ? raw.bars
+        .filter((bar): bar is Record<string, unknown> => Boolean(bar && typeof bar === "object"))
+        .map((bar) => ({
+          part: validParts.has(String(bar.part)) ? (String(bar.part) as WorkbenchPart) : "other",
+          visible: bar.visible !== false,
+          activeLabel: typeof bar.activeLabel === "string" ? bar.activeLabel : null,
+          labels: Array.isArray(bar.labels)
+            ? bar.labels.filter((item): item is string => typeof item === "string")
+            : [],
+        }))
+    : [];
+  const validHeaderParts = new Set(["auxiliarybar", "sidebar", "panel"]);
+  const partHeaders: WorkbenchPartHeaderProbe[] = Array.isArray(raw.partHeaders)
+    ? raw.partHeaders
+        .filter(
+          (header): header is Record<string, unknown> =>
+            Boolean(header && typeof header === "object" && validHeaderParts.has(String(header.part)))
+        )
+        .map((header) => ({
+          part: String(header.part) as "auxiliarybar" | "sidebar" | "panel",
+          visible: header.visible === true,
+          headerLabel: typeof header.headerLabel === "string" ? header.headerLabel : null,
+        }))
+    : [];
+  const visibleWebviewUrls = Array.isArray(raw.visibleWebviewUrls)
+    ? raw.visibleWebviewUrls.filter((url): url is string => typeof url === "string")
+    : [];
+
+  return {
+    activeLabel: typeof raw.activeLabel === "string" ? raw.activeLabel : null,
+    labels: Array.isArray(raw.labels)
+      ? raw.labels.filter((item): item is string => typeof item === "string")
+      : [],
+    bars,
+    partHeaders,
+    visibleWebviewUrls,
+  };
+}
+
+async function probeViewSwitcher(group: CdpWindowTargetGroup): Promise<ViewSwitcherProbe> {
+  return withTargetSocket(group.page, async (ws) => {
+    const result = await cdpEvaluate(ws, getViewSwitcherProbeScript(), 1);
+    return sanitizeViewSwitcherProbe(getEvaluationValue(result));
   });
 }
 
-function buildWindowAgentState(
+export function buildWindowAgentState(
   group: CdpWindowTargetGroup,
   probe: ViewSwitcherProbe
 ): WindowAgentState {
+  const bars = probe.bars ?? [];
+  const partHeaders = probe.partHeaders ?? [];
+  const visibleWebviewUrls = probe.visibleWebviewUrls ?? [];
+
   const iframeAgents = group.iframes.map((target) => mapTargetUrlToAgent(target.url));
-  const labelAgents = probe.labels.map((label) => mapAgentLabelToKind(label));
-  const availableAgents = uniqueAgents([...iframeAgents, ...labelAgents]);
-  let activeAgent = mapAgentLabelToKind(probe.activeLabel);
-  // If no explicit active tab is selected but agents are loaded, fall back
-  // to the first available agent rather than failing to send.
+  const barAgents = bars.flatMap((bar) => bar.labels.map((label) => mapAgentLabelToKind(label)));
+  const headerAgents = partHeaders.map((header) => mapAgentLabelToKind(header.headerLabel));
+  const visibleWebviewAgents = visibleWebviewUrls.map((url) => mapTargetUrlToAgent(url));
+  const legacyLabelAgents = (probe.labels ?? []).map((label) => mapAgentLabelToKind(label));
+  const availableAgents = uniqueAgents([
+    ...iframeAgents,
+    ...barAgents,
+    ...headerAgents,
+    ...visibleWebviewAgents,
+    ...legacyLabelAgents,
+  ]);
+
+  const firstKnown = (kinds: AgentKind[]): AgentKind =>
+    kinds.find((kind) => kind !== "unknown") ?? "unknown";
+
+  const activeInPart = (parts: WorkbenchPart[], visibleOnly: boolean): AgentKind => {
+    const fromBars = firstKnown(
+      bars
+        .filter((bar) => parts.includes(bar.part) && (!visibleOnly || bar.visible))
+        .map((bar) => mapAgentLabelToKind(bar.activeLabel))
+    );
+    if (fromBars !== "unknown") return fromBars;
+    return firstKnown(
+      partHeaders
+        .filter((header) => parts.includes(header.part) && (!visibleOnly || header.visible))
+        .map((header) => mapAgentLabelToKind(header.headerLabel))
+    );
+  };
+
+  const sidebarHeader = partHeaders.find((header) => header.part === "sidebar");
+  const sidebarVisible = sidebarHeader ? sidebarHeader.visible : true;
+
+  // Priority:
+  // 1. Visible secondary side bar (auxiliarybar) active tab or single-view header
+  // 2. Visible agent webview iframe in the workbench (editor tab or active side panel)
+  // 3. Visible primary side bar / activity bar active tab or single-view header
+  // 4. Visible bottom panel or other composite bar active tab
+  // 5. Collapsed auxiliarybar's remembered selected tab, or legacy activeLabel
+  // 6. First available loaded/listed agent
+  let activeAgent: AgentKind = activeInPart(["auxiliarybar"], true);
+  if (activeAgent === "unknown") {
+    activeAgent = firstKnown(visibleWebviewAgents);
+  }
+  if (activeAgent === "unknown" && sidebarVisible) {
+    activeAgent = activeInPart(["sidebar", "activitybar"], true);
+  }
+  if (activeAgent === "unknown") {
+    activeAgent = activeInPart(["panel", "other"], true);
+  }
+  if (activeAgent === "unknown") {
+    activeAgent = activeInPart(["auxiliarybar"], false);
+  }
+  if (activeAgent === "unknown" && probe.activeLabel) {
+    activeAgent = mapAgentLabelToKind(probe.activeLabel);
+  }
   if (activeAgent === "unknown" && availableAgents.length > 0) {
     activeAgent = availableAgents[0];
   }
+
   return {
     pageTitle: group.page.title,
     activeAgent,
@@ -457,6 +654,15 @@ export async function getWindowAgentStates(port: number): Promise<WindowAgentSta
   const states: WindowAgentState[] = [];
 
   for (const group of groups) {
+    if (isAuxiliaryEditorPage(group.page)) {
+      states.push({
+        pageTitle: group.page.title,
+        activeAgent: "unknown",
+        availableAgents: [],
+        isAuxiliary: true,
+      });
+      continue;
+    }
     try {
       const probe = await probeViewSwitcher(group);
       states.push(buildWindowAgentState(group, probe));
@@ -678,6 +884,64 @@ function getSendScript(agent: Exclude<AgentKind, "unknown">, message: string) {
         return 'sent_enter';
       })()
       `
+    };
+  }
+
+  if (agent === "antigravity") {
+    return {
+      inject: `
+      (() => {
+        var iframe = document.querySelector('iframe');
+        var doc = (iframe && iframe.contentDocument) || document;
+        var input = doc.querySelector('[aria-label="Message input"][contenteditable="true"]')
+          || doc.querySelector('[role="combobox"][contenteditable="true"]')
+          || doc.querySelector('[role="textbox"][contenteditable="true"]')
+          || doc.querySelector('textarea');
+        if (!input) return 'input_not_found';
+        input.focus();
+        if (input.tagName === 'TEXTAREA') {
+          var setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+          if (setValue) setValue.call(input, ${escapedMessage});
+          else input.value = ${escapedMessage};
+        } else {
+          try {
+            doc.execCommand('selectAll', false, null);
+            doc.execCommand('insertText', false, ${escapedMessage});
+          } catch {}
+          if (!(input.textContent || '').trim()) {
+            input.textContent = ${escapedMessage};
+          }
+        }
+        input.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: ${escapedMessage}, inputType: 'insertText' }));
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ${escapedMessage}, inputType: 'insertText' }));
+        return 'injected';
+      })()
+      `,
+      submit: `
+      (() => {
+        var iframe = document.querySelector('iframe');
+        var doc = (iframe && iframe.contentDocument) || document;
+        var input = doc.querySelector('[aria-label="Message input"][contenteditable="true"]')
+          || doc.querySelector('[role="combobox"][contenteditable="true"]')
+          || doc.querySelector('[role="textbox"][contenteditable="true"]')
+          || doc.querySelector('textarea');
+        if (!input) return 'no_input';
+        var sendButton = Array.from(doc.querySelectorAll('button')).find(function (button) {
+          if (button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
+          var label = (button.getAttribute('aria-label') || button.getAttribute('title') || '').toLowerCase();
+          return label === 'send' || label === 'send message' || label === 'submit';
+        });
+        if (sendButton) {
+          sendButton.click();
+          return 'sent_button';
+        }
+        input.focus();
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        return 'sent_enter';
+      })()
+      `,
     };
   }
 
@@ -1042,12 +1306,19 @@ export async function sendViaCdp(
 
 export async function isCdpAvailable(
   port: number,
-  agent: Exclude<AgentKind, "unknown"> = "kilo-code"
+  agent?: Exclude<AgentKind, "unknown">
 ): Promise<boolean> {
   try {
     const targets = await getCdpTargets(port);
     const groups = groupTargetsByPage(targets);
-    return groups.some((group) => Boolean(findAgentIframeTarget(group, agent)));
+    if (agent) {
+      return groups.some((group) => Boolean(findAgentIframeTarget(group, agent)));
+    }
+    return groups.some(
+      (group) =>
+        group.iframes.some((frame) => mapTargetUrlToAgent(frame.url) !== "unknown") ||
+        group.iframes.length === 1
+    );
   } catch {
     return false;
   }

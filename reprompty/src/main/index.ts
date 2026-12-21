@@ -15,12 +15,30 @@ import { spawnTargetManager } from "../core/spawn-target-manager.js";
 import { connectionManager } from "../core/connection-manager.js";
 import { layoutManager } from "../core/layout-manager.js";
 import { listVirtualDesktops } from "../core/virtual-desktop-manager.js";
+import {
+  ensureActivity,
+  isActivitiesSupported,
+  listActivities,
+  setCurrentActivity,
+} from "../core/activity-manager.js";
+import {
+  deleteActivityPreset,
+  listActivityPresets,
+  loadActivityPreset,
+  loadStartupActivityPresets,
+  readLastSessionSnapshot,
+  saveActivityPreset,
+  saveLastSessionSnapshot,
+  setPresetLoadOnStartup,
+  setPresetWindowEnabled,
+} from "../core/activity-preset-manager.js";
 import { getOrCreateIpcClient, removeIpcClient } from "../core/ipc-client.js";
 import { getCdpWindowSignature } from "../core/cdp-client.js";
 import type { VSCodeWindowConfig } from "../core/connection-manager.js";
 import { findExecutable } from "../core/which.js";
 import { readSettings, writeSettings } from "../core/settings.js";
 import { setupClaudeUsage } from "./claude-usage.js";
+import { setupAgentAccounts } from "./agent-accounts.js";
 import * as platform from "../platform/index.js";
 
 // CRITICAL EARLY LOG - write directly to stderr to bypass any console override
@@ -115,7 +133,10 @@ const electron = {
   ipcMain: electronModule.ipcMain,
   shell: electronModule.shell,
   dialog: electronModule.dialog,
-  globalShortcut: (electronModule as any).globalShortcut
+  globalShortcut: (electronModule as any).globalShortcut,
+  safeStorage: electronModule.safeStorage,
+  powerMonitor: (electronModule as any).powerMonitor,
+  webContents: electronModule.webContents,
 };
 
 console.log("[Main] Electron modules loaded");
@@ -315,6 +336,13 @@ const claudeUsage = setupClaudeUsage(electron.ipcMain, (state) => {
   mainWindow?.webContents?.send("claude-usage-updated", state);
 });
 
+// Antigravity & Codex accounts, usage, and throttles (the Accounts tab)
+const agentAccounts = setupAgentAccounts(
+  electron.ipcMain,
+  (state) => mainWindow?.webContents?.send("antigravity-usage-updated", state),
+  (state) => mainWindow?.webContents?.send("codex-usage-updated", state)
+);
+
 // App lifecycle
 electron.app.whenReady().then(() => {
   console.log("=== APP READY ===");
@@ -469,7 +497,82 @@ electron.app.whenReady().then(() => {
   }
 
   claudeUsage.start();
+  agentAccounts.start();
+
+  // Optional reboot restore: restore the automatic last-session snapshot (plus
+  // any presets marked loadOnStartup=true) once KWin/Plasma and autostart apps
+  // have settled. Auto-snapshot runs periodically while enabled and is paused
+  // during startup restore and shutdown so partial states never clobber it.
+  if (readSettings().restorePresetsOnStartup) {
+    startupRestoreInProgress = true;
+    console.log("[ActivityPresets] restorePresetsOnStartup enabled; scheduling restore in 6s");
+    setTimeout(() => {
+      void loadStartupActivityPresets()
+        .then((res) => {
+          console.log("[ActivityPresets] Startup restore complete:", JSON.stringify(res.results));
+        })
+        .catch((err) => {
+          console.error("[ActivityPresets] Startup restore failed:", err);
+        })
+        .finally(() => {
+          startupRestoreInProgress = false;
+          syncAutoSnapshotTimer();
+        });
+    }, 6000);
+  } else {
+    syncAutoSnapshotTimer();
+  }
+
+  electron.powerMonitor?.on?.("shutdown", () => {
+    markShuttingDown();
+  });
 });
+
+const ALLOWED_TABS = new Set(["windows", "send", "spawn", "scripts", "portainer", "llamacpp", "accounts"]);
+let lastActiveTab: string = "windows";
+
+const AUTO_SNAPSHOT_INTERVAL_MS = 20_000;
+let autoSnapshotTimer: ReturnType<typeof setInterval> | null = null;
+let autoSnapshotBusy = false;
+let startupRestoreInProgress = false;
+let shuttingDown = false;
+
+function markShuttingDown(): void {
+  shuttingDown = true;
+  if (autoSnapshotTimer) {
+    clearInterval(autoSnapshotTimer);
+    autoSnapshotTimer = null;
+  }
+}
+
+async function runAutoSnapshot(): Promise<void> {
+  if (shuttingDown || startupRestoreInProgress || autoSnapshotBusy) return;
+  if (!readSettings().restorePresetsOnStartup) return;
+  autoSnapshotBusy = true;
+  try {
+    const res = await saveLastSessionSnapshot({ minWindows: 1, activeTab: lastActiveTab });
+    if (res.success) {
+      const summary = readLastSessionSnapshot();
+      mainWindow?.webContents?.send("last-session-updated", summary);
+    }
+  } catch (err) {
+    console.error("[ActivityPresets] Auto-snapshot failed:", err);
+  } finally {
+    autoSnapshotBusy = false;
+  }
+}
+
+function syncAutoSnapshotTimer(): void {
+  const shouldRun = Boolean(readSettings().restorePresetsOnStartup) && !shuttingDown;
+  if (shouldRun && !autoSnapshotTimer) {
+    autoSnapshotTimer = setInterval(() => {
+      void runAutoSnapshot();
+    }, AUTO_SNAPSHOT_INTERVAL_MS);
+  } else if (!shouldRun && autoSnapshotTimer) {
+    clearInterval(autoSnapshotTimer);
+    autoSnapshotTimer = null;
+  }
+}
 
 // Keep the Windows tab current without polling KWin: watch VS Code's CDP target
 // list (one localhost HTTP request) and run full detection only when the set of
@@ -590,7 +693,7 @@ electron.ipcMain.handle("remove-connection", async (_event: any, id: string) => 
 
 electron.ipcMain.handle("detect-windows", async () => {
   try {
-    return await platform.detectWindows();
+    return await platform.detectWindows({ force: true });
   } catch (err) {
     console.error("[IPC] detect-windows error:", err);
     return [];
@@ -633,7 +736,8 @@ electron.ipcMain.handle("send-to-detected", async (_event: any, args: { window: 
     win.backgroundRoute === "cdp-claude" ||
     win.backgroundRoute === "cdp-codex" ||
     win.backgroundRoute === "cdp-kilo" ||
-    win.backgroundRoute === "cdp-kimi"
+    win.backgroundRoute === "cdp-kimi" ||
+    win.backgroundRoute === "cdp-antigravity"
   ) {
     try {
       dbg("Trying CDP...");
@@ -882,6 +986,240 @@ electron.ipcMain.handle("layouts-get-script-path", async () => {
 electron.ipcMain.handle("layouts-set-script-path", async (_event: any, scriptPath: string) => {
   layoutManager.setScriptPath(scriptPath);
   return true;
+});
+
+// ============================================================================
+// KDE ACTIVITIES & ACTIVITIES PRESETS IPC HANDLERS
+// ============================================================================
+
+electron.ipcMain.handle("activities-list", async () => {
+  return {
+    supported: isActivitiesSupported(),
+    activities: isActivitiesSupported() ? listActivities() : [],
+  };
+});
+
+electron.ipcMain.handle("activities-ensure", async (_event: any, name: string) => {
+  return ensureActivity(name, { cloneBase: true });
+});
+
+electron.ipcMain.handle("activities-switch", async (_event: any, activity: string) => {
+  return setCurrentActivity(activity);
+});
+
+electron.ipcMain.handle("activity-presets-list", async () => {
+  return {
+    restorePresetsOnStartup: Boolean(readSettings().restorePresetsOnStartup),
+    lastSession: readLastSessionSnapshot(),
+    presets: listActivityPresets(),
+  };
+});
+
+electron.ipcMain.handle("activity-presets-save", async (_event: any, args: {
+  name: string;
+  activity?: string;
+  includeApps?: boolean;
+  skipAutostart?: boolean;
+  loadOnStartup?: boolean;
+}) => {
+  return saveActivityPreset(args.name, args);
+});
+
+electron.ipcMain.handle("activity-presets-load", async (_event: any, args: {
+  name: string;
+  targetActivity?: string;
+  skipAutostart?: boolean;
+}) => {
+  return loadActivityPreset(args.name, args);
+});
+
+electron.ipcMain.handle("activity-presets-delete", async (_event: any, name: string) => {
+  return deleteActivityPreset(name);
+});
+
+electron.ipcMain.handle("activity-presets-set-startup", async (_event: any, name: string, loadOnStartup: boolean) => {
+  return setPresetLoadOnStartup(name, loadOnStartup);
+});
+
+electron.ipcMain.handle("activity-presets-set-window-enabled", async (_event: any, name: string, windowId: string, enabled: boolean) => {
+  return setPresetWindowEnabled(name, windowId, enabled);
+});
+
+electron.ipcMain.handle("activity-presets-set-global-startup", async (_event: any, enabled: boolean) => {
+  const saved = writeSettings({ restorePresetsOnStartup: Boolean(enabled) });
+  syncAutoSnapshotTimer();
+  if (saved.restorePresetsOnStartup) {
+    void runAutoSnapshot();
+  }
+  return { restorePresetsOnStartup: Boolean(saved.restorePresetsOnStartup) };
+});
+
+electron.ipcMain.handle("activity-presets-restore-now", async () => {
+  return loadStartupActivityPresets({ force: true });
+});
+
+electron.ipcMain.handle("app-set-active-tab", async (_event: any, tab: string) => {
+  if (typeof tab === "string" && ALLOWED_TABS.has(tab)) {
+    lastActiveTab = tab;
+  }
+  return lastActiveTab;
+});
+
+electron.ipcMain.handle("app-get-initial-tab", async () => {
+  if (readSettings().restorePresetsOnStartup) {
+    const saved = readLastSessionSnapshot()?.repromptyWindow?.activeTab;
+    if (saved && ALLOWED_TABS.has(saved)) {
+      lastActiveTab = saved;
+      return saved;
+    }
+  }
+  return lastActiveTab;
+});
+
+// ============================================================================
+// PORTAINER OPTIONAL AUTO-LOGIN (main-process only; password never returned)
+// ============================================================================
+
+const PORTAINER_AUTH_FILE = nodePath.join(os.homedir(), ".reprompty", "portainer-auth.json");
+
+interface StoredPortainerAuth {
+  username: string;
+  encrypted: boolean;
+  secret: string;
+  autoLogin: boolean;
+}
+
+function readPortainerAuth(): StoredPortainerAuth | null {
+  try {
+    if (!fs.existsSync(PORTAINER_AUTH_FILE)) return null;
+    const raw = JSON.parse(fs.readFileSync(PORTAINER_AUTH_FILE, "utf-8"));
+    if (!raw || typeof raw.username !== "string" || typeof raw.secret !== "string") return null;
+    return {
+      username: raw.username,
+      encrypted: Boolean(raw.encrypted),
+      secret: raw.secret,
+      autoLogin: raw.autoLogin !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function decodePortainerPassword(entry: StoredPortainerAuth): string {
+  if (!entry.encrypted) return entry.secret;
+  return electron.safeStorage.decryptString(Buffer.from(entry.secret, "base64"));
+}
+
+function writePortainerAuth(username: string, password: string, autoLogin: boolean): void {
+  fs.mkdirSync(nodePath.dirname(PORTAINER_AUTH_FILE), { recursive: true });
+  const canEncrypt = Boolean(electron.safeStorage?.isEncryptionAvailable?.());
+  const payload: StoredPortainerAuth = {
+    username: username.trim(),
+    encrypted: canEncrypt,
+    secret: canEncrypt
+      ? electron.safeStorage.encryptString(password).toString("base64")
+      : password,
+    autoLogin,
+  };
+  fs.writeFileSync(PORTAINER_AUTH_FILE, JSON.stringify(payload, null, 2) + "\n", {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
+}
+
+electron.ipcMain.handle("portainer-get-auth-status", async () => {
+  const entry = readPortainerAuth();
+  return {
+    hasCredentials: Boolean(entry && entry.username && entry.secret),
+    username: entry?.username ?? "",
+    autoLogin: Boolean(entry?.autoLogin),
+    encrypted: Boolean(entry?.encrypted),
+  };
+});
+
+electron.ipcMain.handle("portainer-save-auth", async (_event: any, args: {
+  username: string;
+  password?: string;
+  autoLogin: boolean;
+}) => {
+  const username = (args.username || "").trim();
+  if (!username) return { success: false, error: "Username is required" };
+  const existing = readPortainerAuth();
+  let password = typeof args.password === "string" && args.password.length > 0 ? args.password : "";
+  if (!password && existing) {
+    try {
+      password = decodePortainerPassword(existing);
+    } catch {
+      return { success: false, error: "Could not read saved password; enter it again" };
+    }
+  }
+  if (!password) return { success: false, error: "Password is required" };
+  try {
+    writePortainerAuth(username, password, Boolean(args.autoLogin));
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+electron.ipcMain.handle("portainer-clear-auth", async () => {
+  try {
+    if (fs.existsSync(PORTAINER_AUTH_FILE)) fs.unlinkSync(PORTAINER_AUTH_FILE);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+electron.ipcMain.handle("portainer-auto-login-webview", async (_event: any, webContentsId: number) => {
+  const entry = readPortainerAuth();
+  if (!entry || !entry.autoLogin) {
+    return { success: false, skipped: true };
+  }
+  const wc = electron.webContents?.fromId(webContentsId);
+  if (!wc || wc.isDestroyed()) {
+    return { success: false, error: "Portainer webview not ready" };
+  }
+  let password: string;
+  try {
+    password = decodePortainerPassword(entry);
+  } catch {
+    return { success: false, error: "Could not decrypt saved Portainer password" };
+  }
+  const script = `
+    (() => {
+      const userInput =
+        document.querySelector('input[name="username"]') ||
+        document.querySelector('#username') ||
+        document.querySelector('input[type="text"][autocomplete="username"]');
+      const passInput =
+        document.querySelector('input[name="password"]') ||
+        document.querySelector('#password') ||
+        document.querySelector('input[type="password"]');
+      if (!userInput || !passInput) return { state: "not_login_page" };
+      const setVal = (el, val) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        if (setter) setter.call(el, val);
+        else el.value = val;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+      setVal(userInput, ${JSON.stringify(entry.username)});
+      setVal(passInput, ${JSON.stringify(password)});
+      const submitBtn =
+        document.querySelector('button[type="submit"]') ||
+        Array.from(document.querySelectorAll("button")).find((b) => /^\\s*log\\s*in\\s*$/i.test(b.textContent || ""));
+      if (!submitBtn) return { state: "no_submit_button" };
+      submitBtn.click();
+      return { state: "submitted" };
+    })()
+  `;
+  try {
+    const res = await wc.executeJavaScript(script, true);
+    return { success: res?.state === "submitted", state: res?.state ?? "unknown" };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
 });
 
 // ============================================================================
@@ -1350,7 +1688,9 @@ electron.app.on("certificate-error", (event: any, _webContents: any, url: string
 
 // Clean shutdown - stop all scripts
 electron.app.on("before-quit", () => {
+  markShuttingDown();
   claudeUsage.stop();
+  agentAccounts.stop();
   try {
     scriptManager.stopAll();
   } catch {

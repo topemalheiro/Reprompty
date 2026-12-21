@@ -2,11 +2,15 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseUsageThrottle, type UsageThrottle } from "./usage-throttle.js";
+import { parseCodexThrottle, type CodexThrottle } from "./provider-accounts.js";
 
 export interface RepromptySettings {
   cdpPort?: number;
   graphitiComposeDir?: string;
   usageThrottle?: UsageThrottle;
+  antigravityThrottle?: UsageThrottle;
+  codexThrottle?: CodexThrottle;
+  restorePresetsOnStartup?: boolean;
 }
 
 export function repromptyDir(): string {
@@ -53,9 +57,18 @@ export function readSettings(): RepromptySettings {
   if (typeof settings.graphitiComposeDir !== "string" || !settings.graphitiComposeDir) {
     delete settings.graphitiComposeDir;
   }
+  if (typeof settings.restorePresetsOnStartup !== "boolean") {
+    delete settings.restorePresetsOnStartup;
+  }
   const throttle = parseUsageThrottle(settings.usageThrottle);
   if (throttle) settings.usageThrottle = throttle;
   else delete settings.usageThrottle;
+  const agyThrottle = parseUsageThrottle(settings.antigravityThrottle);
+  if (agyThrottle) settings.antigravityThrottle = agyThrottle;
+  else delete settings.antigravityThrottle;
+  const codexThrottle = parseCodexThrottle(settings.codexThrottle);
+  if (codexThrottle) settings.codexThrottle = codexThrottle;
+  else delete settings.codexThrottle;
   return settings as RepromptySettings;
 }
 

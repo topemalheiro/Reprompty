@@ -55,6 +55,22 @@ import {
   listTaskPresets,
   deleteTaskPreset,
 } from "../core/task-preset-manager.js";
+import {
+  ensureActivity,
+  isActivitiesSupported,
+  listActivities,
+  moveKwinWindow,
+  removeActivity,
+  renameActivity,
+} from "../core/activity-manager.js";
+import {
+  deleteActivityPreset,
+  listActivityPresets,
+  loadActivityPreset,
+  saveActivityPreset,
+  setPresetLoadOnStartup,
+} from "../core/activity-preset-manager.js";
+import { readSettings, writeSettings } from "../core/settings.js";
 
 export interface MCPTool {
   name: string;
@@ -76,6 +92,7 @@ type ResolvedSpawnInput =
       windowName?: string;
       explicitDesktop?: string;
       defaultDesktop?: string;
+      activity?: string;
       createDesktop: boolean;
       activateDesktop: boolean;
       label: string;
@@ -97,6 +114,11 @@ const BUILT_IN_TOOLS: MCPTool[] = [
           type: "string",
           description:
             "Optional virtual desktop name to use or auto-create for this spawn",
+        },
+        activity: {
+          type: "string",
+          description:
+            "Optional KDE Activity name or UUID to place the spawned window in (created if missing, without switching)",
         },
         createDesktop: {
           type: "boolean",
@@ -333,6 +355,11 @@ const BUILT_IN_TOOLS: MCPTool[] = [
           description:
             "Optional virtual desktop name to use or auto-create for this spawn",
         },
+        activity: {
+          type: "string",
+          description:
+            "Optional KDE Activity name or UUID to place the spawned window in (created if missing, without switching)",
+        },
         createDesktop: {
           type: "boolean",
           description:
@@ -518,6 +545,158 @@ const BUILT_IN_TOOLS: MCPTool[] = [
     },
   },
   {
+    name: "list_activities",
+    description: "List KDE Plasma Activities (id, name, description, icon, state, isCurrent)",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "ensure_activity",
+    description:
+      "Ensure a KDE Plasma Activity exists by name without switching to it. Clones Base wallpaper and desktop layout when supported.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Activity name" },
+        cloneBase: {
+          type: "boolean",
+          description: "Clone Base wallpaper and desktop layout when creating (default true)",
+        },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "rename_activity",
+    description: "Rename an existing KDE Plasma Activity by name or UUID without switching",
+    inputSchema: {
+      type: "object",
+      properties: {
+        activity: { type: "string", description: "Current Activity name or UUID" },
+        newName: { type: "string", description: "New Activity name" },
+      },
+      required: ["activity", "newName"],
+    },
+  },
+  {
+    name: "remove_activity",
+    description: "Remove a KDE Plasma Activity by name or UUID (refuses removing the last remaining activity)",
+    inputSchema: {
+      type: "object",
+      properties: {
+        activity: { type: "string", description: "Activity name or UUID to remove" },
+      },
+      required: ["activity"],
+    },
+  },
+  {
+    name: "move_window_to_activity",
+    description:
+      "Move a window to a KDE Plasma Activity (and optionally a virtual desktop) without switching the user's Activity or desktop",
+    inputSchema: {
+      type: "object",
+      properties: {
+        windowHandle: {
+          type: "string",
+          description: "KWin / kdotool window UUID handle ({...}) from detect_windows or detect_all_windows",
+        },
+        windowTitle: {
+          type: "string",
+          description: "Window title substring if windowHandle is not given",
+        },
+        activity: { type: "string", description: "Target Activity name or UUID (created if missing)" },
+        desktop: { type: "string", description: "Optional virtual desktop name" },
+        desktopId: { type: "string", description: "Optional virtual desktop UUID" },
+      },
+      required: ["activity"],
+    },
+  },
+  {
+    name: "save_activity_preset",
+    description:
+      "Save a granular Activity preset (VS Code windows, optional non-editor apps such as browsers, geometries, side panel width, virtual desktops, and KDE Activity)",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Preset name" },
+        activity: {
+          type: "string",
+          description: "Optional KDE Activity name or UUID to snapshot (omit or 'all' for all Activities)",
+        },
+        includeApps: {
+          type: "boolean",
+          description: "Include non-editor windows such as browsers (default true)",
+        },
+        skipAutostart: {
+          type: "boolean",
+          description: "Mark autostart apps as skipped so reboot restore doesn't double-launch them (default true)",
+        },
+        loadOnStartup: {
+          type: "boolean",
+          description: "Restore this preset automatically when Reprompty starts",
+        },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "load_activity_preset",
+    description:
+      "Restore a saved Activity preset: ensure Activities and desktops, spawn missing VS Code and non-autostart app windows, and snap them back to their saved Activity, desktop, geometry, and side panel width",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Preset name to load" },
+        targetActivity: {
+          type: "string",
+          description: "Optional Activity name or UUID to load all windows from this preset into (merge across Activities)",
+        },
+        skipAutostart: {
+          type: "boolean",
+          description: "Skip apps detected in autostart (default true)",
+        },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "list_activity_presets",
+    description: "List all saved Activities Presets with Activity scope, startup flag, and window counts",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "delete_activity_preset",
+    description: "Delete a saved Activity preset by name",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Preset name to delete" },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "set_activity_preset_startup",
+    description:
+      "Enable or disable loadOnStartup for a specific Activity preset, and/or toggle global restorePresetsOnStartup",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Preset name to update (optional when only toggling global)" },
+        loadOnStartup: { type: "boolean", description: "Whether this preset restores on startup" },
+        restorePresetsOnStartup: {
+          type: "boolean",
+          description: "Global switch: restore enabled presets when Reprompty starts after reboot",
+        },
+      },
+    },
+  },
+  {
     name: "duplicate_workspace_in_new_window",
     description:
       "Duplicate the current workspace as a new VS Code: window. Optionally apply a layout slot to the newly created window.",
@@ -588,6 +767,8 @@ function resolveSpawnInput(args: Record<string, unknown>): ResolvedSpawnInput {
     typeof args.windowName === "string" ? args.windowName.trim() : "";
   const explicitDesktop =
     typeof args.desktop === "string" ? args.desktop.trim() : "";
+  const explicitActivity =
+    typeof args.activity === "string" ? args.activity.trim() : "";
   const createDesktop = parseBooleanArg(args.createDesktop);
   const activateDesktop = parseBooleanArg(args.activateDesktop);
 
@@ -601,6 +782,7 @@ function resolveSpawnInput(args: Record<string, unknown>): ResolvedSpawnInput {
       windowName: explicitWindowName || savedTarget.windowName,
       explicitDesktop: explicitDesktop || undefined,
       defaultDesktop: resolveSpawnTargetDesktop(undefined, savedTarget.desktop),
+      activity: explicitActivity || undefined,
       createDesktop,
       activateDesktop,
       label: `${savedTarget.label} (${savedTarget.id})`,
@@ -617,6 +799,7 @@ function resolveSpawnInput(args: Record<string, unknown>): ResolvedSpawnInput {
     windowName: explicitWindowName || undefined,
     explicitDesktop: explicitDesktop || undefined,
     defaultDesktop: undefined,
+    activity: explicitActivity || undefined,
     createDesktop,
     activateDesktop,
     label: explicitFolderPath,
@@ -1123,7 +1306,9 @@ async function executeSpawnWorkflow(
   });
 
   const requiresExactWindow =
-    Boolean(options.slot) || desktopActivationMode === "move-after-spawn";
+    Boolean(options.slot) ||
+    desktopActivationMode === "move-after-spawn" ||
+    Boolean(resolved.activity);
 
   let matchedWindow = selection.matchedWindow;
   let finalWindows = selection.finalWindows;
@@ -1219,7 +1404,41 @@ async function executeSpawnWorkflow(
       matchedWindow;
   }
 
+  if (matchedWindow && resolved.activity && isActivitiesSupported()) {
+    const ensuredAct = ensureActivity(resolved.activity, { cloneBase: true });
+    if (!ensuredAct.success || !ensuredAct.activity) {
+      return {
+        success: false,
+        stage: "resolve_activity",
+        requestedFolderPath: resolved.folderPath,
+        requestedActivity: resolved.activity,
+        error: ensuredAct.error || `Failed to ensure activity "${resolved.activity}"`,
+      };
+    }
+    if (matchedWindow.kdotoolHandle) {
+      const movedAct = moveKwinWindow(matchedWindow.kdotoolHandle, {
+        activity: ensuredAct.activity.id,
+      });
+      if (!movedAct.success) {
+        return {
+          success: false,
+          stage: "move_activity",
+          requestedFolderPath: resolved.folderPath,
+          requestedActivity: resolved.activity,
+          error: movedAct.error || "Failed to move window to activity",
+        };
+      }
+      finalWindows = await detectWindows({ force: true });
+      matchedWindow =
+        finalWindows.find((window) => window.kdotoolHandle === matchedWindow?.kdotoolHandle) ??
+        matchedWindow;
+    }
+  }
+
   const summaryParts = [spawnResult.message];
+  if (resolved.activity && matchedWindow) {
+    summaryParts.push(`Placed window in activity ${resolved.activity}`);
+  }
   if (
     desktopActivationMode === "switch-before-spawn" &&
     desktopResolution.desktop
@@ -1434,12 +1653,13 @@ export async function callTool(
         }
       }
 
-      // Fall back to CDP for Kilo Code:, Kimi Code:, Codex, and Claude Code:
+      // Fall back to CDP for Kilo Code, Kimi Code, Codex, Claude Code, and Antigravity
       if (
         extension === "claude-code" ||
         extension === "codex" ||
         extension === "kilo-code" ||
-        extension === "kimi-code"
+        extension === "kimi-code" ||
+        extension === "antigravity"
       ) {
         const port = getCdpPort();
         if (port) {
@@ -1548,7 +1768,8 @@ export async function callTool(
             extension === "claude-code" ||
             extension === "codex" ||
             extension === "kilo-code" ||
-            extension === "kimi-code"
+            extension === "kimi-code" ||
+            extension === "antigravity"
           )) {
             const port = getCdpPort();
             if (!port) {
@@ -1882,6 +2103,135 @@ export async function callTool(
       );
     }
 
+    case "list_activities": {
+      if (!isActivitiesSupported()) {
+        return textResult(
+          JSON.stringify({ supported: false, activities: [] }, null, 2)
+        );
+      }
+      return textResult(JSON.stringify(listActivities(), null, 2));
+    }
+
+    case "ensure_activity": {
+      const name = typeof args.name === "string" ? args.name.trim() : "";
+      if (!name) return textResult("Activity name is required", true);
+      const cloneBase = args.cloneBase === undefined ? true : parseBooleanArg(args.cloneBase);
+      const result = ensureActivity(name, { cloneBase });
+      return textResult(JSON.stringify(result, null, 2), !result.success);
+    }
+
+    case "rename_activity": {
+      const activity = typeof args.activity === "string" ? args.activity.trim() : "";
+      const newName = typeof args.newName === "string" ? args.newName.trim() : "";
+      if (!activity || !newName) {
+        return textResult("Both activity and newName are required", true);
+      }
+      const result = renameActivity(activity, newName);
+      return textResult(JSON.stringify(result, null, 2), !result.success);
+    }
+
+    case "remove_activity": {
+      const activity = typeof args.activity === "string" ? args.activity.trim() : "";
+      if (!activity) return textResult("Activity name or UUID is required", true);
+      const result = removeActivity(activity);
+      return textResult(JSON.stringify(result, null, 2), !result.success);
+    }
+
+    case "move_window_to_activity": {
+      if (!isActivitiesSupported()) {
+        return textResult("KDE Activities are only supported on Linux (KDE Plasma 6)", true);
+      }
+      const activity = typeof args.activity === "string" ? args.activity.trim() : "";
+      if (!activity) return textResult("Target activity is required", true);
+
+      let handle = parseKdotoolHandle(args.windowHandle);
+      const windowTitle = typeof args.windowTitle === "string" ? args.windowTitle.trim() : "";
+      if (!handle && windowTitle) {
+        const all = detectAllWindows();
+        const match = all.find((w) => w.title.toLowerCase().includes(windowTitle.toLowerCase()));
+        handle = match?.kdotoolHandle;
+        if (!handle) {
+          return textResult(`No KWin window matched "${windowTitle}"`, true);
+        }
+      }
+      if (!handle) {
+        return textResult("Provide a KWin UUID windowHandle ({...}) or windowTitle", true);
+      }
+      const ensured = ensureActivity(activity, { cloneBase: true });
+      if (!ensured.success || !ensured.activity) {
+        return textResult(JSON.stringify(ensured, null, 2), true);
+      }
+      const moved = moveKwinWindow(handle, {
+        activity: ensured.activity.id,
+        desktopId: typeof args.desktopId === "string" ? args.desktopId.trim() || undefined : undefined,
+        desktopName: typeof args.desktop === "string" ? args.desktop.trim() || undefined : undefined,
+      });
+      return textResult(
+        JSON.stringify({ ...moved, activity: ensured.activity }, null, 2),
+        !moved.success
+      );
+    }
+
+    case "save_activity_preset": {
+      const presetName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!presetName) return textResult("Preset name is required", true);
+      const result = await saveActivityPreset(presetName, {
+        activity: typeof args.activity === "string" ? args.activity : undefined,
+        includeApps: args.includeApps === undefined ? true : parseBooleanArg(args.includeApps),
+        skipAutostart: args.skipAutostart === undefined ? true : parseBooleanArg(args.skipAutostart),
+        loadOnStartup: typeof args.loadOnStartup === "boolean" ? args.loadOnStartup : undefined,
+      });
+      return textResult(JSON.stringify(result, null, 2), !result.success);
+    }
+
+    case "load_activity_preset": {
+      const presetName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!presetName) return textResult("Preset name is required", true);
+      const result = await loadActivityPreset(presetName, {
+        targetActivity: typeof args.targetActivity === "string" ? args.targetActivity : undefined,
+        skipAutostart: args.skipAutostart === undefined ? true : parseBooleanArg(args.skipAutostart),
+      });
+      return textResult(JSON.stringify(result, null, 2), !result.success);
+    }
+
+    case "list_activity_presets": {
+      return textResult(
+        JSON.stringify(
+          {
+            restorePresetsOnStartup: Boolean(readSettings().restorePresetsOnStartup),
+            presets: listActivityPresets(),
+          },
+          null,
+          2
+        )
+      );
+    }
+
+    case "delete_activity_preset": {
+      const presetName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!presetName) return textResult("Preset name is required", true);
+      const result = deleteActivityPreset(presetName);
+      return textResult(JSON.stringify(result, null, 2), !result.success);
+    }
+
+    case "set_activity_preset_startup": {
+      const output: Record<string, unknown> = {};
+      let ok = true;
+      if (typeof args.restorePresetsOnStartup === "boolean") {
+        const saved = writeSettings({ restorePresetsOnStartup: args.restorePresetsOnStartup });
+        output.restorePresetsOnStartup = Boolean(saved.restorePresetsOnStartup);
+      }
+      if (typeof args.name === "string" && args.name.trim()) {
+        if (typeof args.loadOnStartup !== "boolean") {
+          return textResult("loadOnStartup (boolean) is required when name is given", true);
+        }
+        const updated = setPresetLoadOnStartup(args.name.trim(), args.loadOnStartup);
+        output.presetUpdate = updated;
+        if (!updated.success) ok = false;
+      }
+      return textResult(JSON.stringify(output, null, 2), !ok);
+    }
+
     case "duplicate_workspace_in_new_window": {
       const windows = await detectWindows();
       const windowTitle =
@@ -1962,8 +2312,20 @@ export async function callTool(
         );
       }
 
-      // Move the new window to the same desktop as the source window
-      if (target.desktop) {
+      // Move the new window to the same Activity and desktop as the source window
+      if (target.activityId && selection.matchedWindow.kdotoolHandle && isActivitiesSupported()) {
+        const moveRes = moveKwinWindow(selection.matchedWindow.kdotoolHandle, {
+          activity: target.activityId,
+          desktopId: target.desktopId,
+          desktopName: target.desktop,
+        });
+        if (!moveRes.success) {
+          console.warn(
+            `[duplicate_workspace_in_new_window] Failed to move new window to activity ${target.activity}:`,
+            moveRes.error
+          );
+        }
+      } else if (target.desktop) {
         const moveResult = await moveWindowToVirtualDesktop(
           selection.matchedWindow.kdotoolHandle || selection.matchedWindow.handle,
           target.desktop

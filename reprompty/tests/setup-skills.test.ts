@@ -34,7 +34,14 @@ describe("skillTargets", () => {
       ["kimi-code", t.at(".kimi-code", "skills", "reprompty", "SKILL.md")],
       ["kimi-cli", t.at(".kimi", "skills", "reprompty", "SKILL.md")],
       ["kilo", t.at(".kilocode", "skills", "reprompty", "SKILL.md")],
+      ["antigravity", t.at(".gemini", "config", "skills", "reprompty", "SKILL.md")],
     ]);
+  });
+
+  it("detects Antigravity by ~/.gemini/antigravity or the VS Code extension", () => {
+    expect(target("antigravity").detected).toBe(false);
+    fs.mkdirSync(t.at(".gemini", "antigravity"), { recursive: true });
+    expect(target("antigravity").detected).toBe(true);
   });
 
   it("detects agents by their folders", () => {

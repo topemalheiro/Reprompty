@@ -5,9 +5,17 @@ import { appResource } from "../core/resources.js";
 import { findExtensions } from "../core/vscode-paths.js";
 import { displayPath, isDirectory, isFile, type ActionResult } from "./context.js";
 import { backupFile, copyFileAtomic, isSymlink, sha256 } from "./fs-safe.js";
-import { CLIENT_LABELS, claudeHome, codexHome, isClientInstalled, kimiCliHome, kimiCodeHome } from "./clients.js";
+import {
+  antigravityConfigHome,
+  CLIENT_LABELS,
+  claudeHome,
+  codexHome,
+  isClientInstalled,
+  kimiCliHome,
+  kimiCodeHome,
+} from "./clients.js";
 
-export type SkillAgent = "claude" | "codex" | "kimi-code" | "kimi-cli" | "kilo";
+export type SkillAgent = "claude" | "codex" | "kimi-code" | "kimi-cli" | "kilo" | "antigravity";
 /** unknown: the file exists but this install has no skill file to compare it with */
 export type SkillState = "missing" | "current" | "outdated" | "linked" | "unknown";
 
@@ -20,7 +28,14 @@ export interface SkillTarget {
   state: SkillState;
 }
 
-export const SKILL_AGENTS: readonly SkillAgent[] = ["claude", "codex", "kimi-code", "kimi-cli", "kilo"];
+export const SKILL_AGENTS: readonly SkillAgent[] = [
+  "claude",
+  "codex",
+  "kimi-code",
+  "kimi-cli",
+  "kilo",
+  "antigravity",
+];
 
 const SKILL_PATH = ["reprompty", "SKILL.md"];
 
@@ -71,6 +86,11 @@ function targetFiles(): Array<{ agent: SkillAgent; file: string; detected: boole
         isClientInstalled("kilo") ||
         findExtensions("kilocode.kilo-code-").length > 0 ||
         isDirectory(path.join(os.homedir(), ".kilocode")),
+    },
+    {
+      agent: "antigravity",
+      file: path.join(antigravityConfigHome(), "skills", ...SKILL_PATH),
+      detected: isClientInstalled("antigravity"),
     },
   ];
 }

@@ -283,6 +283,15 @@ describe("JSON configs with other servers", () => {
     expect((await registerClient("kimi-cli", electronLaunch)).changed).toBe(false);
   });
 
+  it("Antigravity: creates ~/.gemini/config/mcp_config.json when Antigravity is installed", async () => {
+    fs.mkdirSync(t.at(".gemini", "antigravity"), { recursive: true });
+    const result = await registerClient("antigravity", nodeLaunch);
+    const config = t.at(".gemini", "config", "mcp_config.json");
+    expect(result).toMatchObject({ ok: true, changed: true, files: [config] });
+    expect(json(config)).toEqual({ mcpServers: { reprompty: nodeLaunch } });
+    expect(clientStatus("antigravity", nodeLaunch).state).toBe("registered");
+  });
+
   it("Kimi Code: creates mcp.json, readable only by the user", async () => {
     process.env.KIMI_CODE_HOME = t.at("kimi-code-home");
     fs.mkdirSync(process.env.KIMI_CODE_HOME);

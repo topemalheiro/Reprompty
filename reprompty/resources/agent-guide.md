@@ -1,11 +1,11 @@
 ---
 name: reprompty
-description: Open VS Code projects in new windows and on named virtual desktops, arrange windows into layouts, and send prompts to the Claude Code, Codex, Kilo Code and Kimi Code panels in other VS Code windows, using the Reprompty MCP tools. Use when the user asks to open or duplicate a project window, create or rename desktops, apply a layout, prompt or hand work to another agent, continue a specific Claude Code session, change a Claude Code panel's model or reasoning effort, save or restore a set of windows, or run one of their Reprompty scripts. Windows 11 and KDE Plasma 6.
+description: Open VS Code projects in new windows and on named virtual desktops, arrange windows into layouts, and send prompts to the Claude Code, Codex, Kilo Code, Kimi Code and Antigravity panels in other VS Code windows, using the Reprompty MCP tools. Use when the user asks to open or duplicate a project window, create or rename desktops, apply a layout, prompt or hand work to another agent, continue a specific Claude Code session, change a Claude Code panel's model or reasoning effort, save or restore a set of windows, or run one of their Reprompty scripts. Windows 11 and KDE Plasma 6.
 ---
 
 # Reprompty
 
-Reprompty is a desktop app and MCP server for Windows 11 and KDE Plasma 6. Its tools let you see the user's VS Code windows and the AI agent panels in each one, open projects in new windows on named virtual desktops, move windows into layout slots, type prompts into the Claude Code, Codex, Kilo Code and Kimi Code panels of other windows, and switch a Claude Code panel's model or effort. The app doesn't need to be open: your agent runs its own copy of the MCP server.
+Reprompty is a desktop app and MCP server for Windows 11 and KDE Plasma 6. Its tools let you see the user's VS Code windows and the AI agent panels in each one, open projects in new windows on named virtual desktops, move windows into layout slots, type prompts into the Claude Code, Codex, Kilo Code, Kimi Code and Antigravity panels of other windows, and switch a Claude Code panel's model or effort. The app doesn't need to be open: your agent runs its own copy of the MCP server.
 
 ## Before you start
 
@@ -27,7 +27,7 @@ Reprompty is a desktop app and MCP server for Windows 11 and KDE Plasma 6. Its t
 
 1. `detect_windows`. Find the window by its folder name. `availableAgents` lists its agent panels and `activeAgent` the one in front. `sendMethod: "background"` means Reprompty can type into it; `foreground` means it can't (run `check_cdp`).
 2. `list_connections`. If a connection already targets that window, use it.
-3. Otherwise `add_connection` with `type: "vscode-window"`, a short `name` such as `shop-web`, and `config: { windowTitle: "shop-web", method: "background" }`. Use the folder name as `windowTitle`, not the whole title, which changes whenever the user opens another file. If the window has more than one agent panel, add `extension` to `config` (`claude-code`, `codex`, `kilo-code` or `kimi-code`); otherwise the prompt goes to the active panel.
+3. Otherwise `add_connection` with `type: "vscode-window"`, a short `name` such as `shop-web`, and `config: { windowTitle: "shop-web", method: "background" }`. Use the folder name as `windowTitle`, not the whole title, which changes whenever the user opens another file. If the window has more than one agent panel, add `extension` to `config` (`claude-code`, `codex`, `kilo-code`, `kimi-code` or `antigravity`); otherwise the prompt goes to the active panel.
 4. `send_prompt` with `connectionId` (the connection's ID or name) and `prompt`.
 
 ### Continue a Claude Code session
@@ -62,9 +62,16 @@ Both work while the agent is mid-turn. They check three seconds later that the s
 
 `duplicate_workspace_in_new_window` with `folderPath: "shop-api"` (or part of the window's title as `windowTitle`), and optionally a `slot`. The new window opens on the same desktop as the original.
 
+### Activities and Activities Presets (KDE Plasma 6)
+
+- `list_activities` lists KDE Activities with UUID, name, and `isCurrent`.
+- `ensure_activity` creates an Activity without switching (cloning Base's wallpaper and desktop layout when supported). `rename_activity` and `remove_activity` manage existing ones.
+- `move_window_to_activity` tags a window (by `windowHandle` UUID or `windowTitle`) to an Activity (and optionally a virtual desktop) without switching the user's Activity or desktop.
+- `save_activity_preset` snapshots a specific Activity (or all Activities), including VS Code windows, optional non-editor apps (browsers, etc.), geometries, side panel width, and autostart detection. `load_activity_preset` restores it (pass `targetActivity` to merge a preset's windows into another Activity). `list_activity_presets`, `delete_activity_preset`, and `set_activity_preset_startup` manage presets and reboot auto-restore.
+
 ### Save and restore a work setup
 
-`save_task_preset` with a `name` saves the virtual desktops and the folder of every open VS Code window, with the desktop it is on. `load_task_preset` recreates missing desktops and reopens missing windows on them. `list_task_presets` and `delete_task_preset` manage the saved presets.
+`save_task_preset` with a `name` saves the virtual desktops and the folder of every open VS Code window, with the desktop it is on. `load_task_preset` recreates missing desktops and reopens missing windows on them. `list_task_presets` and `delete_task_preset` manage the saved presets. (Prefer the `*_activity_preset` tools above for granular per-Activity snapshots, app geometries, and startup restore.)
 
 ### Desktops
 
@@ -106,6 +113,16 @@ Full reference: https://github.com/topemalheiro/Reprompty/blob/main/docs/mcp-too
 | `load_task_preset` | Reopens a saved set of desktops and windows | `name` |
 | `list_task_presets` | Lists saved presets | none |
 | `delete_task_preset` | Deletes a preset | `name` |
+| `list_activities` | Lists KDE Plasma Activities | none |
+| `ensure_activity` | Creates a KDE Activity without switching | `name`; `cloneBase` |
+| `rename_activity` | Renames a KDE Activity | `activity`, `newName` |
+| `remove_activity` | Removes a KDE Activity | `activity` |
+| `move_window_to_activity` | Moves a window to an Activity without switching | `activity`; `windowHandle` or `windowTitle`; `desktop` |
+| `save_activity_preset` | Saves a granular Activity preset (VS Code, apps, geometry, desktops) | `name`; `activity`, `includeApps`, `skipAutostart`, `loadOnStartup` |
+| `load_activity_preset` | Restores an Activity preset and snaps windows back | `name`; `targetActivity`, `skipAutostart` |
+| `list_activity_presets` | Lists Activities Presets and startup restore setting | none |
+| `delete_activity_preset` | Deletes an Activity preset | `name` |
+| `set_activity_preset_startup` | Toggles startup restore per preset or globally | `name`, `loadOnStartup`; `restorePresetsOnStartup` |
 | `list_scripts` | Lists the user's scripts and the tools they add | none |
 | `run_script` | Starts a script in the background | `scriptId` (ID or name) |
 | `stop_script` | Stops a script started with `run_script` | `scriptId` |

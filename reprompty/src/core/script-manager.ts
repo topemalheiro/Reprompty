@@ -111,6 +111,16 @@ export const RESERVED_MCP_TOOL_NAMES = [
   "load_task_preset",
   "list_task_presets",
   "delete_task_preset",
+  "list_activities",
+  "ensure_activity",
+  "rename_activity",
+  "remove_activity",
+  "move_window_to_activity",
+  "save_activity_preset",
+  "load_activity_preset",
+  "list_activity_presets",
+  "delete_activity_preset",
+  "set_activity_preset_startup",
   "duplicate_workspace_in_new_window",
 ] as const;
 

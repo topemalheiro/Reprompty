@@ -30,10 +30,12 @@ export interface WindowInfo {
 const VS_CODE_PROCESS_NAMES = new Set(["code", "code.real", "code - insiders", "vscodium"]);
 const KILO_CODE_PROCESS_NAMES = new Set(["kilocode"]);
 const KIMI_CODE_PROCESS_NAMES = new Set(["kimi-code"]);
+const ANTIGRAVITY_PROCESS_NAMES = new Set(["antigravity"]);
 const SUPPORTED_EDITOR_PROCESS_NAMES = new Set([
   ...VS_CODE_PROCESS_NAMES,
   ...KILO_CODE_PROCESS_NAMES,
   ...KIMI_CODE_PROCESS_NAMES,
+  ...ANTIGRAVITY_PROCESS_NAMES,
 ]);
 const KILO_PIPE_PREFIXES = ["kilo-ipc-", "kilo-code-", "roo-code-"];
 
@@ -76,6 +78,7 @@ export function isSupportedEditorProcessName(name?: string | null): boolean {
 export function fallbackProcessNameFromTitle(title: string): string {
   if (title.includes("Kimi Code")) return "kimi-code";
   if (title.includes("Kilo Code")) return "kilocode";
+  if (title.includes("Antigravity")) return "antigravity";
   return "Code";
 }
 
@@ -408,14 +411,28 @@ export interface DetectedWindow {
   folderPath: string;
   processName: string;
   desktop?: string;
+  desktopId?: string;
   isCurrentDesktop?: boolean;
+  activity?: string;
+  activityId?: string;
+  isCurrentActivity?: boolean;
+  geometry?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    maximizeMode?: number;
+    minimized?: boolean;
+  };
+  resourceClass?: string;
+  resourceName?: string;
   extension: AgentKind;
   activeAgent: AgentKind;
   availableAgents: Array<Exclude<AgentKind, "unknown">>;
-  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "foreground";
+  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "cdp-antigravity" | "foreground";
   pipePath: string | null;
   sendMethod: "background" | "foreground";
-  /** KDE Wayland kdotool UUID handle (if available) */
+  /** KDE Wayland kdotool / KWin internalId UUID handle (if available) */
   kdotoolHandle?: string;
 }
 
@@ -438,6 +455,9 @@ export function resolveBackgroundRoute(
   }
   if (activeAgent === "claude-code" && availableAgents.includes("claude-code")) {
     return "cdp-claude";
+  }
+  if (activeAgent === "antigravity" && availableAgents.includes("antigravity")) {
+    return "cdp-antigravity";
   }
   // When agent is unknown, prefer Kilo Code as the "start with" agent
   if (activeAgent === "unknown" && availableAgents.includes("kilo-code")) {
@@ -555,18 +575,20 @@ $results | ForEach-Object { Write-Output $_ }
       }
 
       // Extract folder from title: "folder - Visual Studio Code" or "folder - Kilo Code" or "folder - Kimi Code"
-      const titleMatch = title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|VSCodium|Code - OSS)/);
+      const titleMatch = title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|Antigravity|VSCodium|Code - OSS)/);
       const folderPath = titleMatch ? titleMatch[1].trim() : "";
       const processName = resolveDetectedWindowProcessName(rawProcessName, title);
       const normalizedProcessName = normalizeEditorProcessName(processName);
       const isKilo = normalizedProcessName === "kilocode" || title.includes("Kilo Code");
       const isKimi = title.includes("Kimi Code");
+      const isAntigravity = normalizedProcessName === "antigravity" || title.includes("Antigravity");
 
       // Probe for IPC pipe (supports Kilo and legacy Roo pipe naming)
       const pipePath = resolveKiloPipePath(pid);
       const pipeExists = Boolean(pipePath);
 
       const agentState = findWindowAgentState(agentStates, title);
+      if (agentState?.isAuxiliary) continue;
       const activeAgent = agentState?.activeAgent ?? "unknown";
       const availableAgents = agentState?.availableAgents ?? [];
       const legacyExtension: DetectedWindow["extension"] = pipeExists
@@ -575,6 +597,8 @@ $results | ForEach-Object { Write-Output $_ }
         ? "kilo-code"
         : isKimi
         ? "kimi-code"
+        : isAntigravity
+        ? "antigravity"
         : "unknown";
       const backgroundRoute = resolveBackgroundRoute(
         activeAgent,
@@ -616,6 +640,23 @@ export interface AllWindowInfo {
   pid: number;
   title: string;
   processName: string;
+  kdotoolHandle?: string;
+  desktop?: string;
+  desktopId?: string;
+  isCurrentDesktop?: boolean;
+  activity?: string;
+  activityId?: string;
+  isCurrentActivity?: boolean;
+  resourceClass?: string;
+  resourceName?: string;
+  geometry?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    maximizeMode?: number;
+    minimized?: boolean;
+  };
 }
 
 /**

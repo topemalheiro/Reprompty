@@ -677,7 +677,7 @@ def trigger_layout_refresh(wid: str, log_file: Optional[str] = None) -> bool:
                 if "Geometry:" in line:
                     parts = line.split("Geometry:")[1].strip().split("x")
                     if len(parts) == 2:
-                        w, h = int(parts[0]), int(parts[1])
+                        w, h = round(float(parts[0])), round(float(parts[1]))
                     break
             # Resize by 1 pixel and back using direct UUID
             subprocess.run(
@@ -766,19 +766,51 @@ def set_auxiliary_bar_width(width: int, log_file: Optional[str] = None) -> bool:
 
 # Global persistent CDP WebSocket cache for daemon mode
 _cdp_websockets: Dict[str, MinimalWebSocket] = {}
+_cdp_ws_locks: Dict[str, threading.Lock] = {}
+_cdp_state_lock = threading.Lock()
 
-# What the last successful apply established, so the zoom watcher can restore it.
-# Guarded by _layout_lock. Keys: title, panel_side, fraction, dpr.
-_last_sash_state: Optional[dict] = None
+# What the last successful apply established per CDP target id, so the zoom
+# watcher restores every snapped window independently (without one window's
+# snap overwriting another's, and without title changes losing track of it).
+# Keys: target_id, title, sash_fraction, dpr, is_left.
+_sash_states: Dict[str, dict] = {}
+# Delayed snaps waiting for a newly-opened VS Code window/extension to finish
+# rendering its auxiliary bar sash before dragging via CDP.
+_pending_sash_applies: Dict[str, dict] = {}
+_IS_DAEMON: bool = False
+
+def _get_ws_lock(ws_url: str) -> threading.Lock:
+    with _cdp_state_lock:
+        lock = _cdp_ws_locks.get(ws_url)
+        if lock is None:
+            lock = threading.Lock()
+            _cdp_ws_locks[ws_url] = lock
+        return lock
 
 def _get_cached_ws(ws_url: str) -> Optional[MinimalWebSocket]:
-    ws = _cdp_websockets.get(ws_url)
-    if ws and ws.sock:
-        return ws
-    return None
+    with _cdp_state_lock:
+        ws = _cdp_websockets.get(ws_url)
+        if ws and ws.sock:
+            return ws
+        return None
 
 def _cache_ws(ws_url: str, ws: MinimalWebSocket) -> None:
-    _cdp_websockets[ws_url] = ws
+    with _cdp_state_lock:
+        _cdp_websockets[ws_url] = ws
+
+def _evict_ws(ws_url: Optional[str], ws: Optional[MinimalWebSocket] = None) -> None:
+    if not ws_url:
+        return
+    to_close = None
+    with _cdp_state_lock:
+        current = _cdp_websockets.get(ws_url)
+        if current is not None and (ws is None or current is ws):
+            to_close = _cdp_websockets.pop(ws_url)
+    if to_close:
+        try:
+            to_close.close()
+        except Exception:
+            pass
 
 def _strip_jsonc(text: str) -> str:
     """argv.json is JSONC: drop // and /* */ comments and trailing commas, keeping strings."""
@@ -827,20 +859,26 @@ def get_cdp_port() -> int:
     return 9222
 
 
-def get_cdp_targets(port: int, log_file: Optional[str] = None) -> list:
-    """Fetch CDP target list from http://localhost:<port>/json."""
+def get_cdp_targets(port: int, log_file: Optional[str] = None, quiet: bool = False) -> Optional[list]:
+    """Fetch CDP target list from http://localhost:<port>/json.
+
+    Returns None on fetch failure (distinct from an empty target list so the
+    zoom watcher does not prune tracked windows on a transient error).
+    """
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/json")
         with urllib.request.urlopen(req, timeout=3) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             targets = [t for t in data if t.get("type") == "page"]
-            log(f"CDP: {len(targets)} page target(s) on port {port}", log_file)
+            if not quiet:
+                log(f"CDP: {len(targets)} page target(s) on port {port}", log_file)
             return targets
     except Exception as e:
-        log(f"CDP: Failed to fetch targets on port {port}: {e}", log_file)
+        if not quiet:
+            log(f"CDP: Failed to fetch targets on port {port}: {e}", log_file)
         if isinstance(getattr(e, "reason", e), ConnectionRefusedError):
             warn_no_cdp(port)
-        return []
+        return None
 
 
 def warn_no_cdp(port: int):
@@ -865,25 +903,40 @@ def warn_no_cdp(port: int):
                    capture_output=True)
 
 
-def find_matching_target(targets: list, window_title: Optional[str] = None) -> Optional[dict]:
-    """Find the CDP target matching the given window title."""
+def find_matching_target(
+    targets: list,
+    window_title: Optional[str] = None,
+    target_id: Optional[str] = None,
+) -> Optional[dict]:
+    """Find the CDP target matching target_id or window_title.
+
+    When target_id or window_title is explicitly provided, return None if no
+    target matches instead of falling back to an unrelated window.
+    """
     workbench_targets = [t for t in targets if "workbench" in t.get("url", "")]
 
-    if window_title:
-        # Exact match
+    if target_id:
         for t in targets:
-            if t.get("title") == window_title:
+            if t.get("id") == target_id:
                 return t
-        # Partial match
-        for t in targets:
-            if window_title in t.get("title", ""):
-                return t
+        return None
 
-    # Fallback to first workbench target
+    if window_title:
+        # Prefer workbench pages on exact then partial title match.
+        for pool in (workbench_targets, targets):
+            for t in pool:
+                if t.get("title") == window_title:
+                    return t
+        for pool in (workbench_targets, targets):
+            for t in pool:
+                if window_title in t.get("title", ""):
+                    return t
+        return None
+
+    # Fallback only when no specific window was requested.
     if workbench_targets:
         return workbench_targets[0]
 
-    # Last resort: first page target
     if targets:
         return targets[0]
 
@@ -925,7 +978,7 @@ def get_auxiliary_bar_sash_position(ws: MinimalWebSocket) -> Optional[dict]:
     debug.push('auxBar: left=' + Math.round(auxRect.left) + ' top=' + Math.round(auxRect.top) + ' w=' + Math.round(auxRect.width) + ' h=' + Math.round(auxRect.height));
     debug.push('auxBar side=' + (isLeft ? 'LEFT' : 'RIGHT') + ' gapL=' + Math.round(gapLeft) + ' gapR=' + Math.round(gapRight));
 
-    if (auxRect.width === 0) return JSON.stringify({ error: 'auxiliary-bar-hidden', auxBarWidth: 0, debug: debug });
+    if (auxRect.width === 0 || auxRect.height === 0) return JSON.stringify({ error: 'auxiliary-bar-hidden', auxBarWidth: 0, debug: debug });
 
     const allSashes = document.querySelectorAll('.monaco-sash');
     const vertSashes = document.querySelectorAll('.monaco-sash.vertical');
@@ -935,6 +988,7 @@ def get_auxiliary_bar_sash_position(ws: MinimalWebSocket) -> Optional[dict]:
     let bestDist = Infinity;
     for (const s of vertSashes) {
         const r = s.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
         const sashCenter = r.left + r.width / 2;
         const dist = isLeft
             ? Math.abs(sashCenter - (auxRect.left + auxRect.width))
@@ -981,48 +1035,27 @@ def wait_for_viewport_settle(
     timeout: float = 1.5,
     interval: float = 0.05,
 ) -> Optional[int]:
-    """Block until window.innerWidth stops changing, then return it.
-
-    move_window() returns as soon as KWin has accepted the geometry, but the
-    renderer reflows asynchronously, so window.innerWidth can still report the
-    PREVIOUS window's width for a beat afterwards. Positioning the sash against
-    that stale number puts it off by the ratio between the old and new widths --
-    e.g. moving 3280 -> 3200 at 1.2 zoom left the sash ~33px right of centre.
-
-    Two consecutive equal reads is enough; the reflow is a single synchronous
-    layout pass, not a gradual animation.
-    """
+    """Block until (window.innerWidth, window.devicePixelRatio) stop changing."""
     deadline = time.time() + timeout
     previous = None
     while time.time() < deadline:
         resp = cdp_send(ws, "Runtime.evaluate",
-                        {"expression": "window.innerWidth", "returnByValue": True})
-        current = resp.get("result", {}).get("result", {}).get("value")
-        if not isinstance(current, (int, float)):
+                        {"expression": "[window.innerWidth, window.devicePixelRatio]", "returnByValue": True})
+        val = resp.get("result", {}).get("result", {}).get("value")
+        if not isinstance(val, list) or len(val) != 2 or not isinstance(val[0], (int, float)):
             return None
-        current = int(current)
+        current = (int(val[0]), round(float(val[1]), 4))
         if previous is not None and current == previous:
-            return current
+            return current[0]
         previous = current
         time.sleep(interval)
 
     log(f"CDP: viewport still changing after {timeout}s, using {previous}", log_file)
-    return previous
+    return previous[0] if previous else None
 
 
 def cdp_drag_sash(ws: MinimalWebSocket, from_x: int, from_y: int, to_x: int, to_y: int):
-    """Drag the sash from one position to another via CDP mouse events.
-    Single instant move — matches Windows PowerShell behaviour."""
-    # Move physical cursor away from sash to avoid interference
-    # with synthetic CDP mouse events
-    try:
-        subprocess.run(
-            ["ydotool", "mousemove", "0", "0"],
-            capture_output=True, timeout=2
-        )
-    except Exception:
-        pass
-    # Mouse pressed at sash
+    """Drag the sash from one position to another via CDP mouse events."""
     cdp_send(ws, "Input.dispatchMouseEvent", {
         "type": "mousePressed",
         "x": from_x,
@@ -1030,14 +1063,19 @@ def cdp_drag_sash(ws: MinimalWebSocket, from_x: int, from_y: int, to_x: int, to_
         "button": "left",
         "clickCount": 1,
     })
-    # Single instant move to target (no interpolation)
-    cdp_send(ws, "Input.dispatchMouseEvent", {
-        "type": "mouseMoved",
-        "x": to_x,
-        "y": from_y,
-        "button": "left",
-    })
-    # Release at target
+    time.sleep(0.01)
+    steps = 4
+    for i in range(1, steps + 1):
+        step_x = round(from_x + (to_x - from_x) * (i / steps))
+        cdp_send(ws, "Input.dispatchMouseEvent", {
+            "type": "mouseMoved",
+            "x": step_x,
+            "y": from_y,
+            "button": "left",
+        })
+        if i < steps:
+            time.sleep(0.005)
+    time.sleep(0.02)
     cdp_send(ws, "Input.dispatchMouseEvent", {
         "type": "mouseReleased",
         "x": to_x,
@@ -1055,139 +1093,257 @@ def set_auxiliary_bar_width_cdp(
     log_file: Optional[str] = None,
     panel_fraction: Optional[float] = None,
     sash_fraction: Optional[float] = None,
+    target_id: Optional[str] = None,
+    wait_for_sash: float = 0.4,
+    status_out: Optional[dict] = None,
 ) -> bool:
     """Resize auxiliary bar via CDP sash drag. Returns True on success."""
     log("Resizing auxiliary bar via CDP...", log_file)
 
     port = get_cdp_port()
     targets = get_cdp_targets(port, log_file)
-    target = find_matching_target(targets, window_title)
+    if targets is None:
+        if status_out is not None:
+            status_out["reason"] = "cdp-unavailable"
+        log("CDP: Debugging port unreachable", log_file)
+        return False
+    if not targets:
+        if status_out is not None:
+            status_out["reason"] = "loading"
+        log("CDP: No targets registered yet", log_file)
+        return False
+    target = find_matching_target(targets, window_title=window_title, target_id=target_id)
 
     if not target:
-        log("CDP: No suitable target found", log_file)
+        if status_out is not None:
+            status_out["reason"] = "loading"
+        log(f"CDP: No suitable target found yet (title={window_title!r}, target_id={target_id!r})", log_file)
         return False
 
     ws_url = target.get("webSocketDebuggerUrl")
+    resolved_target_id = target.get("id") or ws_url
+    resolved_title = target.get("title") or window_title
     if not ws_url:
+        if status_out is not None:
+            status_out["reason"] = "loading"
         log("CDP: Target has no WebSocket URL", log_file)
         return False
 
+    ws_lock = _get_ws_lock(ws_url)
     ws = None
-    cached = False
-    try:
-        ws = _get_cached_ws(ws_url)
-        if ws:
-            log(f"CDP: Reusing cached connection to {target.get('title', 'unknown')}", log_file)
-            cached = True
-        else:
-            ws = MinimalWebSocket(ws_url)
-            _cache_ws(ws_url, ws)
-            log(f"CDP: Connected to {target.get('title', 'unknown')}", log_file)
+    with ws_lock:
+        try:
+            ws = _get_cached_ws(ws_url)
+            if ws:
+                log(f"CDP: Reusing cached connection to {resolved_title or 'unknown'}", log_file)
+            else:
+                ws = MinimalWebSocket(ws_url)
+                _cache_ws(ws_url, ws)
+                log(f"CDP: Connected to {resolved_title or 'unknown'}", log_file)
 
-        # Let the renderer finish reflowing after the window move before reading
-        # any geometry off it -- see wait_for_viewport_settle().
-        wait_for_viewport_settle(ws, log_file)
+            # Let the renderer finish reflowing after the window move before reading
+            # any geometry off it -- see wait_for_viewport_settle().
+            wait_for_viewport_settle(ws, log_file)
 
-        sash_info = get_auxiliary_bar_sash_position(ws)
-        if not sash_info or sash_info.get("error"):
-            err = sash_info.get("error") if sash_info else "no response"
-            log(f"CDP: Sash error: {err}", log_file)
+            sash_deadline = time.time() + max(0.0, wait_for_sash)
+            sash_info = get_auxiliary_bar_sash_position(ws)
+            while (
+                (not sash_info or sash_info.get("error") in ("no-auxiliary-bar", "no-sash-found", "auxiliary-bar-hidden"))
+                and time.time() < sash_deadline
+            ):
+                time.sleep(0.08)
+                sash_info = get_auxiliary_bar_sash_position(ws)
+
+            if not sash_info or sash_info.get("error"):
+                err = sash_info.get("error") if sash_info else "no response"
+                if status_out is not None:
+                    status_out["reason"] = "loading" if err in ("no-auxiliary-bar", "no-sash-found", "auxiliary-bar-hidden") else "sash-error"
+                    status_out["target_id"] = resolved_target_id
+                    status_out["title"] = resolved_title
+                if err in ("no-auxiliary-bar", "no-sash-found", "auxiliary-bar-hidden"):
+                    with _cdp_state_lock:
+                        _sash_states.pop(resolved_target_id, None)
+                log(f"CDP: Sash error: {err}", log_file)
+                return False
+
+            current_sash_x = sash_info["sashX"]
+            sash_y = sash_info["sashY"]
+
+            # Where the bar actually is beats where the config thinks it should be:
+            # the user can move it (workbench.action.moveSideBarLeft/Right) without
+            # the layout slots knowing. panel_side is only a fallback for when the
+            # DOM query could not tell us.
+            detected_left = sash_info.get("isLeft")
+            if detected_left is None:
+                is_left = (panel_side == "left")
+            else:
+                is_left = bool(detected_left)
+
+            # window.innerWidth: CSS pixels of the live renderer viewport. This is the
+            # only width that shares units with the CDP mouse coordinates dispatched
+            # below, and it already accounts for BOTH VS Code's zoom level and the
+            # output's scale factor.
+            viewport_width = sash_info["windowWidth"]
+
+            # Work in fractions, never absolute pixels. `target_width` and
+            # `expected_window_width` are KWin LOGICAL pixels; their ratio is
+            # unit-free and stays correct at any zoom and any scale. Feeding the
+            # logical width straight in as a CDP coordinate (what this did before)
+            # only happens to work at zoom level 0 on a 1.0-scale output -- at 1.2
+            # zoom the sash overshoots by exactly that factor, which is what made it
+            # drift off-centre on every zoom step.
+            # Pin the SASH's offset from the window's left edge, not the panel's share
+            # of the window. The two are only interchangeable on a symmetric span: if
+            # the window covers monitors of different widths (1360 + 1920 here), the
+            # panel is a different width depending on which side it is docked to,
+            # while the seam it should align with never moves. Storing the panel's
+            # share therefore throws the sash off the seam the moment the side bar is
+            # moved to the other side.
+            if sash_fraction is not None:
+                frac = float(sash_fraction)
+            else:
+                panel_frac = panel_fraction
+                if panel_frac is None:
+                    ref_width = expected_window_width if expected_window_width > 0 else viewport_width
+                    panel_frac = (target_width / ref_width) if ref_width > 0 else 0.5
+                panel_frac = min(max(float(panel_frac), 0.0), 1.0)
+                frac = panel_frac if is_left else (1.0 - panel_frac)
+
+            frac = min(max(frac, 0.0), 1.0)
+            target_sash_x = round(viewport_width * frac)
+
+            side_str = "LEFT" if is_left else "RIGHT"
+            log(
+                f"CDP: Sash at X={current_sash_x}, target X={target_sash_x} "
+                f"(sash={frac:.4f} of viewport {viewport_width}px, panel on {side_str})",
+                log_file,
+            )
+
+            # Remember what this apply asked for per window, so the watcher can
+            # restore it after zoom changes or moving the side bar to the other side.
+            def record_state(info: dict) -> None:
+                with _cdp_state_lock:
+                    _sash_states[resolved_target_id] = {
+                        "target_id": resolved_target_id,
+                        "title": resolved_title,
+                        "sash_fraction": frac,
+                        "dpr": info.get("devicePixelRatio"),
+                        "is_left": is_left,
+                    }
+
+            if abs(current_sash_x - target_sash_x) <= 5:
+                record_state(sash_info)
+                log("CDP: Already at target position", log_file)
+                return True
+
+            drag_from_x = current_sash_x
+            drag_y = sash_y
+            last_verify = None
+            for attempt in range(2):
+                log(f"CDP: Dragging sash from X={drag_from_x} to X={target_sash_x}", log_file)
+                cdp_drag_sash(ws, drag_from_x, drag_y, target_sash_x, drag_y)
+                time.sleep(0.1)
+
+                verify = get_auxiliary_bar_sash_position(ws)
+                if not verify or verify.get("error"):
+                    err = verify.get("error") if verify else "no response"
+                    if err == "auxiliary-bar-hidden":
+                        log("CDP: Auxiliary bar closed after drag (target may be below minimum width)", log_file)
+                        record_state(sash_info)
+                        return False
+                    log(f"CDP: Drag sent (verification skipped: {err})", log_file)
+                    record_state(sash_info)
+                    return True
+
+                last_verify = verify
+                if abs(verify["sashX"] - target_sash_x) <= 10:
+                    record_state(verify)
+                    log(f"CDP: Auxiliary bar resized to {verify['auxBarWidth']}px", log_file)
+                    return True
+
+                if attempt == 0:
+                    log(
+                        f"CDP: Sash landed at X={verify['sashX']} instead of X={target_sash_x}, retrying drag",
+                        log_file,
+                    )
+                    drag_from_x = verify["sashX"]
+                    drag_y = verify["sashY"]
+
+            assert last_verify is not None
+            record_state(last_verify)
+            log(
+                f"CDP: WARNING sash stopped at X={last_verify['sashX']} instead of "
+                f"X={target_sash_x} (aux bar {last_verify['auxBarWidth']}px)",
+                log_file,
+            )
+            return True
+
+        except Exception as e:
+            log(f"CDP error: {e}", log_file)
+            _evict_ws(ws_url, ws)
             return False
-
-        current_sash_x = sash_info["sashX"]
-        sash_y = sash_info["sashY"]
-
-        # Where the bar actually is beats where the config thinks it should be:
-        # the user can move it (workbench.action.moveSideBarLeft/Right) without
-        # the layout slots knowing. panel_side is only a fallback for when the
-        # DOM query could not tell us.
-        detected_left = sash_info.get("isLeft")
-        if detected_left is None:
-            is_left = (panel_side == "left")
-        else:
-            is_left = bool(detected_left)
-
-        # window.innerWidth: CSS pixels of the live renderer viewport. This is the
-        # only width that shares units with the CDP mouse coordinates dispatched
-        # below, and it already accounts for BOTH VS Code's zoom level and the
-        # output's scale factor.
-        viewport_width = sash_info["windowWidth"]
-
-        # Work in fractions, never absolute pixels. `target_width` and
-        # `expected_window_width` are KWin LOGICAL pixels; their ratio is
-        # unit-free and stays correct at any zoom and any scale. Feeding the
-        # logical width straight in as a CDP coordinate (what this did before)
-        # only happens to work at zoom level 0 on a 1.0-scale output -- at 1.2
-        # zoom the sash overshoots by exactly that factor, which is what made it
-        # drift off-centre on every zoom step.
-        # Pin the SASH's offset from the window's left edge, not the panel's share
-        # of the window. The two are only interchangeable on a symmetric span: if
-        # the window covers monitors of different widths (1360 + 1920 here), the
-        # panel is a different width depending on which side it is docked to,
-        # while the seam it should align with never moves. Storing the panel's
-        # share therefore throws the sash off the seam the moment the side bar is
-        # moved to the other side.
-        if sash_fraction is not None:
-            frac = float(sash_fraction)
-        else:
-            panel_frac = panel_fraction
-            if panel_frac is None:
-                ref_width = expected_window_width if expected_window_width > 0 else viewport_width
-                panel_frac = (target_width / ref_width) if ref_width > 0 else 0.5
-            panel_frac = min(max(float(panel_frac), 0.0), 1.0)
-            frac = panel_frac if is_left else (1.0 - panel_frac)
-
-        frac = min(max(frac, 0.0), 1.0)
-        target_sash_x = round(viewport_width * frac)
-
-        side_str = "LEFT" if is_left else "RIGHT"
-        log(
-            f"CDP: Sash at X={current_sash_x}, target X={target_sash_x} "
-            f"(sash={frac:.4f} of viewport {viewport_width}px, panel on {side_str})",
-            log_file,
-        )
-
-        # Remember what this apply asked for, so the watcher can restore it after
-        # the viewport changes size (zoom) or the panel is moved to the other side.
-        global _last_sash_state
-        _last_sash_state = {
-            "title": window_title,
-            "sash_fraction": frac,
-            "dpr": sash_info.get("devicePixelRatio"),
-            "is_left": is_left,
-        }
-
-        if abs(current_sash_x - target_sash_x) <= 5:
-            log("CDP: Already at target position", log_file)
-            return True
-
-        log(f"CDP: Dragging sash from X={current_sash_x} to X={target_sash_x}", log_file)
-        cdp_drag_sash(ws, current_sash_x, sash_y, target_sash_x, sash_y)
-        time.sleep(0.1)
-
-        # Verify
-        verify = get_auxiliary_bar_sash_position(ws)
-        if verify and not verify.get("error"):
-            new_width = verify["auxBarWidth"]
-            log(f"CDP: Auxiliary bar resized to {new_width}px", log_file)
-            return True
-
-        log("CDP: Drag sent (verification skipped)", log_file)
-        return True
-
-    except Exception as e:
-        log(f"CDP error: {e}", log_file)
-        if ws and ws_url in _cdp_websockets:
-            del _cdp_websockets[ws_url]
-        return False
-    finally:
-        if ws and not cached:
-            ws.close()
 
 
 # =============================================================================
 # Main
 # =============================================================================
+
+_slots_cache: Tuple[float, list] = (0.0, [])
+SLOT_MATCH_TOLERANCE_PX = 20
+
+
+def load_all_slots_from_config() -> list:
+    """Load all layout slots from ~/.reprompty/layouts.json (cached by mtime)."""
+    global _slots_cache
+    try:
+        home = os.environ.get("HOME", ".")
+        config_path = os.path.join(home, ".reprompty", "layouts.json")
+        if not os.path.exists(config_path):
+            return []
+        mtime = os.path.getmtime(config_path)
+        if mtime == _slots_cache[0]:
+            return _slots_cache[1]
+        with open(config_path, "r") as f:
+            data = json.load(f)
+        slots = data.get("slots", [])
+        if not isinstance(slots, list):
+            slots = []
+        _slots_cache = (mtime, slots)
+        return slots
+    except Exception:
+        return _slots_cache[1]
+
+
+def match_slot_for_outer_size(outer_w: int, outer_h: int, is_left: bool, slots: list) -> Optional[Tuple[str, float]]:
+    """Return (slot_letter, sash_fraction) if a window's outer size matches a slot."""
+    best: Optional[Tuple[int, str, float]] = None
+    for slot in slots:
+        sw = slot.get("windowWidth")
+        sh = slot.get("windowHeight")
+        if not isinstance(sw, (int, float)) or not isinstance(sh, (int, float)) or sw <= 0:
+            continue
+        dw = abs(outer_w - sw)
+        dh = abs(outer_h - sh)
+        if dw > SLOT_MATCH_TOLERANCE_PX or dh > SLOT_MATCH_TOLERANCE_PX:
+            continue
+        sf = slot.get("sashFraction")
+        if sf is not None:
+            frac = float(sf)
+        else:
+            pf = slot.get("panelFraction")
+            if pf is None:
+                pw = slot.get("panelWidth")
+                if not isinstance(pw, (int, float)):
+                    continue
+                pf = float(pw) / float(sw)
+            pf = min(max(float(pf), 0.0), 1.0)
+            frac = pf if is_left else (1.0 - pf)
+        frac = min(max(frac, 0.0), 1.0)
+        dist = int(dw + dh)
+        if best is None or dist < best[0]:
+            best = (dist, str(slot.get("letter", "?")), frac)
+    return (best[1], best[2]) if best else None
+
 
 def load_slot_from_config(slot_letter: str, log_file: Optional[str] = None) -> Optional[dict]:
     """Load layout coordinates from ~/.reprompty/layouts.json."""
@@ -1310,6 +1466,7 @@ def run_layout(args: argparse.Namespace) -> dict:
     if not move_window(wid, layout["x"], layout["y"], layout["width"], layout["height"], log_file):
         return {"ok": False, "error": "Failed to move window"}
 
+    cdp_status: dict = {}
     cdp_success = set_auxiliary_bar_width_cdp(
         target_width=layout["panel_width"],
         window_title=resolved_title,
@@ -1318,10 +1475,31 @@ def run_layout(args: argparse.Namespace) -> dict:
         log_file=log_file,
         panel_fraction=layout.get("panel_fraction"),
         sash_fraction=layout.get("sash_fraction"),
+        wait_for_sash=(0.4 if _IS_DAEMON else 2.0),
+        status_out=cdp_status,
     )
 
     if cdp_success:
+        if _IS_DAEMON and cdp_status.get("target_id"):
+            with _cdp_state_lock:
+                _pending_sash_applies.pop(cdp_status["target_id"], None)
         log("CDP resize succeeded.", log_file)
+    elif _IS_DAEMON and cdp_status.get("reason") == "loading":
+        pending_tid = cdp_status.get("target_id")
+        pending_title = cdp_status.get("title") or resolved_title
+        pending_key = pending_tid or f"title:{pending_title or wid}"
+        with _cdp_state_lock:
+            _pending_sash_applies[pending_key] = {
+                "target_id": pending_tid,
+                "title": pending_title,
+                "target_width": layout["panel_width"],
+                "expected_window_width": layout["width"],
+                "panel_side": panel_side,
+                "panel_fraction": layout.get("panel_fraction"),
+                "sash_fraction": layout.get("sash_fraction"),
+                "expires": time.time() + 25.0,
+            }
+        log(f"Window/extension still loading; queued automatic sash snap for {pending_title or wid}", log_file)
     else:
         log("CDP resize failed, falling back to state.vscdb...", log_file)
         db_updated = set_auxiliary_bar_width(layout["panel_width"], log_file)
@@ -1359,83 +1537,192 @@ def zoom_watcher_loop(interval: float = 0.5):
     global _last_sash_state
 
     while True:
-        time.sleep(interval)
-        state = _last_sash_state
-        if not state:
+        with _cdp_state_lock:
+            has_pending = bool(_pending_sash_applies)
+        time.sleep(0.2 if has_pending else interval)
+        if _layout_lock.locked():
             continue
 
-        ws_url = None
-        try:
-            port = get_cdp_port()
-            targets = get_cdp_targets(port)
-            target = find_matching_target(targets, state.get("title"))
-            if not target:
-                continue
-            ws_url = target.get("webSocketDebuggerUrl")
-            if not ws_url:
-                continue
+        port = get_cdp_port()
+        targets = get_cdp_targets(port, quiet=True)
+        if targets is None:
+            continue
 
-            ws = _get_cached_ws(ws_url)
-            if not ws:
-                ws = MinimalWebSocket(ws_url)
-                _cache_ws(ws_url, ws)
+        workbench_targets = [t for t in targets if "workbench" in t.get("url", "")]
+        live_ids = {t.get("id") for t in workbench_targets if t.get("id")}
+        now_ts = time.time()
+        with _cdp_state_lock:
+            for tid in list(_sash_states):
+                if tid not in live_ids:
+                    del _sash_states[tid]
+            for pk in list(_pending_sash_applies):
+                if _pending_sash_applies[pk]["expires"] < now_ts:
+                    del _pending_sash_applies[pk]
+            tracked = {tid: dict(st) for tid, st in _sash_states.items()}
+            pending_items = list(_pending_sash_applies.items())
 
-            probe = cdp_send(ws, "Runtime.evaluate", {
-                "expression": """(() => {
-                    const b = document.getElementById('workbench.parts.auxiliarybar');
-                    if (!b) return null;
-                    const r = b.getBoundingClientRect();
-                    if (r.width === 0) return null;
-                    return JSON.stringify({
-                        dpr: window.devicePixelRatio,
-                        isLeft: r.left <= (window.innerWidth - r.right)
-                    });
-                })()""",
-                "returnByValue": True,
-            })
-            raw = probe.get("result", {}).get("result", {}).get("value")
-            if not raw:
-                continue
-            now = json.loads(raw)
-
-            dpr_before, side_before = state.get("dpr"), state.get("is_left")
-            zoom_changed = (
-                isinstance(now.get("dpr"), (int, float))
-                and isinstance(dpr_before, (int, float))
-                and abs(now["dpr"] - dpr_before) > 1e-6
+        # Complete any deferred sash snaps as soon as the loading window/extension
+        # mounts its auxiliary bar sash, without touching state.vscdb.
+        for pk, pend in pending_items:
+            matched_target = find_matching_target(
+                workbench_targets,
+                window_title=pend.get("title"),
+                target_id=pend.get("target_id"),
             )
-            side_changed = (
-                isinstance(side_before, bool)
-                and bool(now.get("isLeft")) != side_before
-            )
-            if not (zoom_changed or side_changed):
+            if not matched_target and pend.get("target_id") is None and len(workbench_targets) == 1:
+                matched_target = workbench_targets[0]
+            if not matched_target:
                 continue
-
-            reason = "zoom" if zoom_changed else "side bar moved"
-            log(f"{reason} detected, restoring sash to {state['sash_fraction']:.4f}")
-
-            # Serialise against a layout request landing at the same moment.
+            mtid = matched_target.get("id")
+            mtitle = matched_target.get("title") or pend.get("title")
             with _layout_lock:
-                set_auxiliary_bar_width_cdp(
-                    window_title=state.get("title"),
-                    sash_fraction=state["sash_fraction"],
+                st: dict = {}
+                ok = set_auxiliary_bar_width_cdp(
+                    target_width=pend["target_width"],
+                    window_title=mtitle,
+                    expected_window_width=pend["expected_window_width"],
+                    panel_side=pend["panel_side"],
+                    panel_fraction=pend.get("panel_fraction"),
+                    sash_fraction=pend.get("sash_fraction"),
+                    target_id=mtid,
+                    wait_for_sash=0.0,
+                    status_out=st,
                 )
+                with _cdp_state_lock:
+                    if ok or st.get("reason") != "loading":
+                        _pending_sash_applies.pop(pk, None)
+                    elif mtid and pk != mtid:
+                        pend["target_id"] = mtid
+                        _pending_sash_applies.pop(pk, None)
+                        _pending_sash_applies[mtid] = pend
+            if ok:
+                log(f"Delayed sash snap completed for '{mtitle}'")
+                with _cdp_state_lock:
+                    if mtid and mtid in _sash_states:
+                        tracked[mtid] = dict(_sash_states[mtid])
 
-            # The apply above rewrote _last_sash_state; carry the fraction we
-            # intended forward so repeated zooming keeps converging on the
-            # slot's value rather than drifting a little further each time.
-            if _last_sash_state:
-                _last_sash_state["sash_fraction"] = state["sash_fraction"]
+        # Track every live workbench window: already-tracked windows are watched
+        # for zoom/side changes, while untracked windows matching a configured
+        # slot in layouts.json are auto-seeded so zoom restoring works even
+        # right after a reboot, daemon restart, or VS Code restart without
+        # having to press Ctrl+Alt+V on every window first.
+        slots = load_all_slots_from_config()
+        for target in workbench_targets:
+            tid = target.get("id")
+            ws_url = target.get("webSocketDebuggerUrl")
+            if not tid or not ws_url:
+                continue
 
-        except Exception as e:
-            log(f"Zoom watcher error: {e}")
-            # A dead socket is the usual cause; drop it so the next pass redials.
-            if ws_url and ws_url in _cdp_websockets:
-                del _cdp_websockets[ws_url]
+            state = tracked.get(tid)
+            with _cdp_state_lock:
+                is_pending = tid in _pending_sash_applies or any(
+                    p.get("target_id") == tid or (p.get("title") and p.get("title") == target.get("title"))
+                    for p in _pending_sash_applies.values()
+                )
+            if is_pending or (state is None and not slots):
+                continue
+
+            ws = None
+            try:
+                ws_lock = _get_ws_lock(ws_url)
+                if not ws_lock.acquire(blocking=False):
+                    continue
+                try:
+                    ws = _get_cached_ws(ws_url)
+                    if not ws:
+                        ws = MinimalWebSocket(ws_url)
+                        _cache_ws(ws_url, ws)
+
+                    probe = cdp_send(ws, "Runtime.evaluate", {
+                        "expression": """(() => {
+                            const b = document.getElementById('workbench.parts.auxiliarybar');
+                            if (!b) return null;
+                            const r = b.getBoundingClientRect();
+                            if (r.width === 0) return null;
+                            return JSON.stringify({
+                                dpr: window.devicePixelRatio,
+                                isLeft: r.left <= (window.innerWidth - r.right),
+                                outerW: window.outerWidth,
+                                outerH: window.outerHeight
+                            });
+                        })()""",
+                        "returnByValue": True,
+                    })
+                    raw = probe.get("result", {}).get("result", {}).get("value")
+                finally:
+                    ws_lock.release()
+
+                if not raw:
+                    continue
+                now = json.loads(raw)
+
+                if state is None:
+                    outer_w = now.get("outerW")
+                    outer_h = now.get("outerH")
+                    if not isinstance(outer_w, (int, float)) or not isinstance(outer_h, (int, float)):
+                        continue
+                    matched = match_slot_for_outer_size(
+                        int(outer_w), int(outer_h), bool(now.get("isLeft")), slots
+                    )
+                    if not matched:
+                        continue
+                    letter, frac = matched
+                    title = target.get("title") or tid
+                    with _cdp_state_lock:
+                        if tid not in _sash_states:
+                            _sash_states[tid] = {
+                                "target_id": tid,
+                                "title": title,
+                                "sash_fraction": frac,
+                                "dpr": now.get("dpr"),
+                                "is_left": bool(now.get("isLeft")),
+                            }
+                            log(
+                                f"Auto-tracking '{title}' on slot {letter} "
+                                f"(sash={frac:.4f}, dpr={now.get('dpr')})"
+                            )
+                    continue
+
+                dpr_before, side_before = state.get("dpr"), state.get("is_left")
+                zoom_changed = (
+                    isinstance(now.get("dpr"), (int, float))
+                    and isinstance(dpr_before, (int, float))
+                    and abs(now["dpr"] - dpr_before) > 1e-6
+                )
+                side_changed = (
+                    isinstance(side_before, bool)
+                    and bool(now.get("isLeft")) != side_before
+                )
+                if not (zoom_changed or side_changed):
+                    continue
+
+                reason = "zoom" if zoom_changed else "side bar moved"
+                # Serialise against a layout request landing at the same moment.
+                with _layout_lock:
+                    with _cdp_state_lock:
+                        current = _sash_states.get(tid)
+                        if not current:
+                            continue
+                        cur_fraction = current["sash_fraction"]
+                        cur_title = target.get("title") or current.get("title")
+                    log(f"{reason} detected on '{cur_title}', restoring sash to {cur_fraction:.4f}")
+                    set_auxiliary_bar_width_cdp(
+                        window_title=cur_title,
+                        sash_fraction=cur_fraction,
+                        target_id=tid,
+                    )
+
+            except Exception as e:
+                label = (state.get("title") if state else target.get("title")) or tid
+                log(f"Zoom watcher error for {label}: {e}")
+                # A dead socket is the usual cause; drop it so the next pass redials.
+                _evict_ws(ws_url, ws)
 
 
 def daemon_main():
     """Run as a background daemon listening on a Unix domain socket."""
+    global _IS_DAEMON
+    _IS_DAEMON = True
     ensure_linux_session_env()
     socket_path = os.path.join(
         os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
@@ -1530,9 +1817,10 @@ def try_daemon_socket(args: argparse.Namespace) -> Optional[dict]:
     if not os.path.exists(socket_path):
         return None
 
+    sent = False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(3)
+        s.settimeout(12)
         s.connect(socket_path)
 
         cmd: dict = {}
@@ -1562,6 +1850,7 @@ def try_daemon_socket(args: argparse.Namespace) -> Optional[dict]:
             cmd["panel_width"] = args.panel_width
 
         s.sendall((json.dumps(cmd) + "\n").encode())
+        sent = True
 
         data = b""
         while b"\n" not in data:
@@ -1573,8 +1862,10 @@ def try_daemon_socket(args: argparse.Namespace) -> Optional[dict]:
         s.close()
         if data:
             return json.loads(data.decode().strip())
-    except Exception:
-        pass
+        return {"ok": False, "error": "Daemon closed connection before replying"}
+    except Exception as e:
+        if sent:
+            return {"ok": False, "error": f"Daemon reply failed after send: {e}"}
     return None
 
 

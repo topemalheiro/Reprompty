@@ -3,6 +3,11 @@ import ScriptsTab from "./ScriptsTab";
 import PortainerTab from "./PortainerTab";
 import LlamaCppTab from "./LlamaCppTab";
 import AccountsTab from "./AccountsTab";
+import type { AntigravityAccountState, CodexAccountState } from "../main/agent-accounts";
+import ActivitiesPresetsSection, {
+  type ActivityInfo,
+  type ActivityPresetSummary,
+} from "./ActivitiesPresetsSection";
 import type { UsageState } from "../core/usage-watcher";
 import type { UsageThrottle } from "../core/usage-throttle";
 
@@ -13,11 +18,15 @@ interface DetectedWindow {
   folderPath: string;
   processName: string;
   desktop?: string;
+  desktopId?: string;
   isCurrentDesktop?: boolean;
-  extension: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "unknown";
-  activeAgent: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "unknown";
-  availableAgents: Array<"kilo-code" | "claude-code" | "codex" | "kimi-code">;
-  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "foreground";
+  activity?: string;
+  activityId?: string;
+  isCurrentActivity?: boolean;
+  extension: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity" | "unknown";
+  activeAgent: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity" | "unknown";
+  availableAgents: Array<"kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity">;
+  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "cdp-antigravity" | "foreground";
   pipePath: string | null;
   sendMethod: "background" | "foreground";
   /** KDE Wayland kdotool UUID handle (if available) */
@@ -95,7 +104,47 @@ interface ElectronAPI {
   onScriptOutput: (callback: (data: unknown) => void) => void;
   onScriptStatusChanged: (callback: (data: unknown) => void) => void;
   removeScriptListeners: () => void;
+  // Portainer
   portainerFetch: (method: string, url: string, body?: string) => Promise<{ ok: boolean; status: number; data: string }>;
+  portainerGetAuthStatus: () => Promise<{ hasCredentials: boolean; username: string; autoLogin: boolean; encrypted: boolean }>;
+  portainerSaveAuth: (args: { username: string; password?: string; autoLogin: boolean }) => Promise<{ success: boolean; error?: string }>;
+  portainerClearAuth: () => Promise<{ success: boolean; error?: string }>;
+  portainerAutoLoginWebview: (webContentsId: number) => Promise<{ success: boolean; skipped?: boolean; state?: string; error?: string }>;
+
+  // KDE Activities & Activities Presets
+  listActivities: () => Promise<{ supported: boolean; activities: ActivityInfo[] }>;
+  ensureActivity: (name: string) => Promise<{ success: boolean; activity?: ActivityInfo; error?: string }>;
+  switchActivity: (activity: string) => Promise<{ success: boolean; activity?: ActivityInfo; error?: string }>;
+  listActivityPresets: () => Promise<{
+    restorePresetsOnStartup: boolean;
+    lastSession: ActivityPresetSummary | null;
+    presets: ActivityPresetSummary[];
+  }>;
+  saveActivityPreset: (args: {
+    name: string;
+    activity?: string;
+    includeApps?: boolean;
+    skipAutostart?: boolean;
+    loadOnStartup?: boolean;
+  }) => Promise<{ success: boolean; preset?: ActivityPresetSummary; error?: string }>;
+  loadActivityPreset: (args: { name: string; targetActivity?: string; skipAutostart?: boolean }) => Promise<{
+    success: boolean;
+    presetName: string;
+    spawned: number;
+    snapped: number;
+    skippedAlreadyOpen: number;
+    skippedAutostart: number;
+    errors: string[];
+  }>;
+  deleteActivityPreset: (name: string) => Promise<{ success: boolean; error?: string }>;
+  setPresetLoadOnStartup: (name: string, loadOnStartup: boolean) => Promise<{ success: boolean; preset?: ActivityPresetSummary; error?: string }>;
+  setPresetWindowEnabled: (name: string, windowId: string, enabled: boolean) => Promise<{ success: boolean; preset?: ActivityPresetSummary; error?: string }>;
+  setRestorePresetsOnStartup: (enabled: boolean) => Promise<{ restorePresetsOnStartup: boolean }>;
+  restoreStartupPresetsNow: () => Promise<{ ran: boolean; presets: string[]; results: unknown[] }>;
+  onLastSessionUpdated: (callback: (summary: ActivityPresetSummary | null) => void) => void;
+  removeLastSessionListener: () => void;
+  setActiveTabState: (tab: string) => Promise<string>;
+  getInitialTab: () => Promise<string>;
 
   // Llama.cpp
   llamaListPresets: () => Promise<string[]>;
@@ -126,6 +175,19 @@ interface ElectronAPI {
   setUsageThrottle: (patch: Partial<UsageThrottle>) => Promise<UsageState>;
   onClaudeUsageUpdated: (callback: (state: UsageState) => void) => void;
   removeClaudeUsageListeners: () => void;
+
+  getAntigravityUsage: () => Promise<AntigravityAccountState>;
+  refreshAntigravityUsage: () => Promise<AntigravityAccountState>;
+  setAntigravityThrottle: (patch: Partial<UsageThrottle>) => Promise<AntigravityAccountState>;
+  onAntigravityUsageUpdated: (callback: (state: AntigravityAccountState) => void) => void;
+
+  getCodexUsage: () => Promise<CodexAccountState>;
+  refreshCodexUsage: () => Promise<CodexAccountState>;
+  setCodexThrottle: (patch: Partial<CodexAccountState["throttle"]>) => Promise<CodexAccountState>;
+  onCodexUsageUpdated: (callback: (state: CodexAccountState) => void) => void;
+
+  setAgentAccountsViewing: (viewing: boolean) => Promise<boolean>;
+  removeAgentAccountListeners: () => void;
 
   pickPath: (opts?: {
     directory?: boolean;
@@ -232,6 +294,22 @@ function App() {
   useEffect(() => {
     void loadSpawnTargets();
     void loadTaskPresets();
+    window.electronAPI
+      .getInitialTab()
+      .then((tab) => {
+        if (
+          tab === "windows" ||
+          tab === "send" ||
+          tab === "spawn" ||
+          tab === "scripts" ||
+          tab === "portainer" ||
+          tab === "llamacpp" ||
+          tab === "accounts"
+        ) {
+          setActiveTab(tab);
+        }
+      })
+      .catch(() => {});
     // Defer virtual-desktop loading so it doesn't race with window detection
     // against KWin / Plasma at startup.
     const vdTimeout = setTimeout(() => {
@@ -502,7 +580,8 @@ function App() {
     const parts = windowInfo.title
       .replace(/ - Visual Studio Code.*$/, "")
       .replace(/ - Kilo Code.*$/, "")
-    .replace(/ - Kimi Code.*$/, "")
+      .replace(/ - Kimi Code.*$/, "")
+      .replace(/ - Antigravity.*$/, "")
       .split(" - ");
     if (parts.length >= 2) {
       const file = parts[0].trim();
@@ -525,8 +604,14 @@ function App() {
     if (agent === "kimi-code") {
       return { label: "Kimi", bg: "#7c3aed" };
     }
+    if (agent === "antigravity") {
+      return { label: "Antigravity", bg: "#ea580c" };
+    }
     return { label: "?", bg: "#666" };
   };
+
+  const formatDesktopLabel = (desktop: string) =>
+    /^desktop\b/i.test(desktop) ? desktop : `Desktop ${desktop}`;
 
   const methodBadge = (route: DetectedWindow["backgroundRoute"]) =>
     route === "foreground"
@@ -575,7 +660,10 @@ function App() {
           <button
             key={id}
             style={activeTab === id ? styles.navActive : styles.navBtn}
-            onClick={() => setActiveTab(id)}
+            onClick={() => {
+              setActiveTab(id);
+              void window.electronAPI.setActiveTabState(id).catch(() => {});
+            }}
           >
             {label}
           </button>
@@ -633,9 +721,22 @@ function App() {
                         <span style={{ ...styles.badge, background: agent.bg }}>{agent.label}</span>
                         <span style={{ ...styles.badge, background: method.bg }}>{method.label}</span>
                         <span style={{ color: "#666", fontSize: 11 }}>PID {windowInfo.pid}</span>
+                        {windowInfo.activity && (
+                          <span
+                            style={{
+                              ...styles.desktopBadge,
+                              background: windowInfo.isCurrentActivity ? "#2f2744" : "#3a2b52",
+                              color: windowInfo.isCurrentActivity ? "#c4b5fd" : "#e2d4ff",
+                              border: "1px solid #534078",
+                            }}
+                          >
+                            {windowInfo.activity}
+                            {windowInfo.isCurrentActivity ? " (current)" : ""}
+                          </span>
+                        )}
                         {windowInfo.desktop && (
                           <span style={styles.desktopBadge}>
-                            Desktop {windowInfo.desktop}
+                            {formatDesktopLabel(windowInfo.desktop)}
                             {windowInfo.isCurrentDesktop ? " (current)" : ""}
                           </span>
                         )}
@@ -672,7 +773,9 @@ function App() {
                 return (
                   <option key={windowInfo.kdotoolHandle || windowInfo.handle} value={String(windowInfo.kdotoolHandle || windowInfo.handle)}>
                     {formatTitle(windowInfo)} ({agent}) [{method}]
-                    {windowInfo.desktop ? ` <Desktop ${windowInfo.desktop}>` : ""}
+                    {windowInfo.activity || windowInfo.desktop
+                      ? ` <${[windowInfo.activity, windowInfo.desktop ? formatDesktopLabel(windowInfo.desktop) : ""].filter(Boolean).join(" · ")}>`
+                      : ""}
                   </option>
                 );
               })}
@@ -712,52 +815,13 @@ function App() {
               </div>
             </div>
 
-            <div style={styles.spawnSection}>
-              <div style={styles.sectionHeader}>
-                <h3 style={styles.sectionTitle}>Task Presets</h3>
-                <button style={styles.secondaryBtn} onClick={loadTaskPresets}>
-                  Refresh
-                </button>
-              </div>
-              <div style={styles.targetForm}>
-                <input
-                  style={styles.input}
-                  placeholder="Preset name (e.g. Coding, Docs)"
-                  value={presetNameInput}
-                  onChange={(event) => setPresetNameInput(event.target.value)}
-                />
-                <button style={{ ...styles.btn, marginTop: 12 }} onClick={saveTaskPreset}>
-                  Save Current Layout
-                </button>
-              </div>
-              <div style={styles.targetList}>
-                {taskPresets.length === 0 ? (
-                  <p style={styles.empty}>No saved task presets yet</p>
-                ) : (
-                  taskPresets.map((preset) => (
-                    <div key={preset} style={styles.targetCard}>
-                      <div style={styles.targetInfo}>
-                        <strong style={styles.targetName}>{preset}</strong>
-                      </div>
-                      <div style={styles.targetActions}>
-                        <button
-                          style={styles.btn}
-                          onClick={() => void loadTaskPresetByName(preset)}
-                        >
-                          Load
-                        </button>
-                        <button
-                          style={styles.dangerBtn}
-                          onClick={() => void deleteTaskPresetByName(preset)}
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            <ActivitiesPresetsSection
+              onStatus={setStatus}
+              onAfterLoad={() => {
+                void loadVirtualDesktops(true);
+                void refreshWindows();
+              }}
+            />
 
             <div style={styles.spawnSection}>
               <h3 style={styles.sectionTitle}>Quick Spawn</h3>
@@ -886,7 +950,12 @@ function App() {
 
         {activeTab === "portainer" && <PortainerTab />}
         {activeTab === "llamacpp" && <LlamaCppTab />}
-        {activeTab === "accounts" && <AccountsTab />}
+        {activeTab === "accounts" && (
+          <AccountsTab
+            detectedWindows={detectedWindows}
+            onRefreshWindows={refreshWindows}
+          />
+        )}
 
         {status && <div style={styles.status}>{status}</div>}
       </main>

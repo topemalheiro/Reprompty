@@ -20,6 +20,7 @@ describe("windows detection helpers", () => {
     expect(isSupportedEditorProcessName("Code.real.exe")).toBe(true);
     expect(isSupportedEditorProcessName("kilocode")).toBe(true);
     expect(isSupportedEditorProcessName("kimi-code")).toBe(true);
+    expect(isSupportedEditorProcessName("antigravity")).toBe(true);
     expect(isSupportedEditorProcessName("cursor")).toBe(false);
   });
 
@@ -30,6 +31,7 @@ describe("windows detection helpers", () => {
     expect(resolveDetectedWindowProcessName(undefined, "repo - Kimi Code")).toBe("kimi-code");
     expect(fallbackProcessNameFromTitle("repo - Kilo Code")).toBe("kilocode");
     expect(fallbackProcessNameFromTitle("repo - Kimi Code")).toBe("kimi-code");
+    expect(fallbackProcessNameFromTitle("repo - Antigravity")).toBe("antigravity");
   });
 
   it("builds pipe candidates for kilo and legacy roo naming", () => {

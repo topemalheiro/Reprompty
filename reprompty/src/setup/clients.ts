@@ -10,10 +10,18 @@ import { backupFile, commitWrite, getPath, parseJsonc, readTextFile, setJsoncVal
 import { SERVER_NAME, type McpLaunch } from "./launch.js";
 import { readTomlTable, removeTomlTable, tomlKey, tomlString, upsertTomlTable } from "./toml-block.js";
 
-export type ClientId = "claude" | "codex" | "kimi-code" | "kimi-cli" | "kilo" | "kilo-cli";
+export type ClientId = "claude" | "codex" | "kimi-code" | "kimi-cli" | "kilo" | "kilo-cli" | "antigravity";
 export type RegistrationState = "missing" | "registered" | "different";
 
-export const CLIENT_IDS: readonly ClientId[] = ["claude", "codex", "kimi-code", "kimi-cli", "kilo", "kilo-cli"];
+export const CLIENT_IDS: readonly ClientId[] = [
+  "claude",
+  "codex",
+  "kimi-code",
+  "kimi-cli",
+  "kilo",
+  "kilo-cli",
+  "antigravity",
+];
 
 export const CLIENT_LABELS: Record<ClientId, string> = {
   claude: "Claude Code",
@@ -22,6 +30,7 @@ export const CLIENT_LABELS: Record<ClientId, string> = {
   "kimi-cli": "Kimi CLI",
   kilo: "Kilo Code",
   "kilo-cli": "Kilo CLI",
+  antigravity: "Antigravity",
 };
 
 export interface ClientStatus {
@@ -72,6 +81,10 @@ export function kimiCliHome(): string {
   return path.join(os.homedir(), ".kimi");
 }
 
+export function antigravityConfigHome(): string {
+  return process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), ".gemini", "config");
+}
+
 /** The claude CLI on PATH, else the one bundled with the newest Claude Code extension. */
 export function findClaudeCli(): string | null {
   return claudeCliBinary() ?? claudeExtensionBinary();
@@ -105,6 +118,13 @@ export function isClientInstalled(id: ClientId): boolean {
       return kiloSettingsFiles().length > 0;
     case "kilo-cli":
       return kiloCliConfig() !== null;
+    case "antigravity":
+      return (
+        isDirectory(path.join(os.homedir(), ".gemini", "antigravity")) ||
+        isFile(path.join(antigravityConfigHome(), "mcp_config.json")) ||
+        findExecutable("agy") !== null ||
+        findExtensions("google.google-antigravity-").length > 0
+      );
   }
 }
 
@@ -125,6 +145,8 @@ export function clientConfigFiles(id: ClientId): string[] {
       const file = kiloCliConfig();
       return file ? [file] : [];
     }
+    case "antigravity":
+      return [path.join(antigravityConfigHome(), "mcp_config.json")];
   }
 }
 

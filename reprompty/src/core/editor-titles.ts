@@ -6,6 +6,7 @@ export const EDITOR_TITLE_SUFFIXES: readonly string[] = [
   "VSCodium",
   "Kilo Code",
   "Kimi Code",
+  "Antigravity",
 ];
 
 const DIRTY_MARKER = /^●\s*/;

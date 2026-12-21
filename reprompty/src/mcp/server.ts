@@ -17,19 +17,32 @@ ensureLinuxSessionEnv();
 import { getTools, callTool } from "./index.js";
 import { appVersion } from "../core/resources.js";
 import {
+  getCurrentActivityId,
+  setCurrentActivity,
+} from "../core/activity-manager.js";
+import {
   getCurrentDesktopUuid,
   setCurrentDesktopUuid,
 } from "../core/virtual-desktop-manager-linux.js";
 
-// Agents must never move the user to another virtual desktop, whatever a tool runs.
+// Agents must never move the user to another virtual desktop or Activity, whatever a tool runs.
 async function callToolOnSameDesktop(
   toolName: string,
   args: Record<string, unknown>
 ): ReturnType<typeof callTool> {
   const desktop = process.platform === "linux" ? getCurrentDesktopUuid() : null;
+  const activity = process.platform === "linux" ? getCurrentActivityId() : null;
   try {
     return await callTool(toolName, args);
   } finally {
+    if (activity && getCurrentActivityId() !== activity) {
+      const switched = setCurrentActivity(activity);
+      if (switched.success) {
+        console.error(`[Reprompty MCP] ${toolName} changed the Activity; switched back`);
+      } else {
+        console.error(`[Reprompty MCP] Could not switch Activity back after ${toolName}: ${switched.error}`);
+      }
+    }
     if (desktop && getCurrentDesktopUuid() !== desktop) {
       try {
         setCurrentDesktopUuid(desktop);

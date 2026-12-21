@@ -7,6 +7,10 @@ import {
   type AgentKind,
 } from "../core/cdp-client.js";
 import {
+  getKwinSnapshot,
+  type KwinWindowGeometry,
+} from "../core/activity-manager.js";
+import {
   getWindowDesktopAssignments,
 } from "../core/virtual-desktop-manager.js";
 import {
@@ -33,10 +37,12 @@ export interface WindowInfo {
 const VS_CODE_PROCESS_NAMES = new Set(["code", "code-oss", "code-insiders", "vscodium", "codium"]);
 const KILO_CODE_PROCESS_NAMES = new Set(["kilocode"]);
 const KIMI_CODE_PROCESS_NAMES = new Set(["kimi-code"]);
+const ANTIGRAVITY_PROCESS_NAMES = new Set(["antigravity"]);
 const SUPPORTED_EDITOR_PROCESS_NAMES = new Set([
   ...VS_CODE_PROCESS_NAMES,
   ...KILO_CODE_PROCESS_NAMES,
   ...KIMI_CODE_PROCESS_NAMES,
+  ...ANTIGRAVITY_PROCESS_NAMES,
 ]);
 
 // kdotool matches titles as a regex, so "Visual Studio Code" also finds Insiders.
@@ -286,6 +292,7 @@ export function isSupportedEditorProcessName(name?: string | null): boolean {
 export function fallbackProcessNameFromTitle(title: string): string {
   if (title.includes("Kimi Code")) return "kimi-code";
   if (title.includes("Kilo Code")) return "kilocode";
+  if (title.includes("Antigravity")) return "antigravity";
   return "code";
 }
 
@@ -616,6 +623,9 @@ export function getWorkspacePathFromPid(pid: number, windowTitle?: string): stri
   // Try title-based resolution first (needed because all VS Code windows
   // on Linux share the same PID, so /proc/<pid>/cmdline is unreliable)
   if (windowTitle) {
+    if (/\buntitled\s*\(workspace\)/i.test(windowTitle)) {
+      return null;
+    }
     const name = workspaceNameFromTitle(windowTitle);
     if (name) {
       const path = findFolderByName(name);
@@ -878,14 +888,21 @@ export interface DetectedWindow {
   folderPath: string;
   processName: string;
   desktop?: string;
+  desktopId?: string;
   isCurrentDesktop?: boolean;
+  activity?: string;
+  activityId?: string;
+  isCurrentActivity?: boolean;
+  geometry?: KwinWindowGeometry;
+  resourceClass?: string;
+  resourceName?: string;
   extension: AgentKind;
   activeAgent: AgentKind;
   availableAgents: Array<Exclude<AgentKind, "unknown">>;
-  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "foreground";
+  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "cdp-antigravity" | "foreground";
   pipePath: string | null;
   sendMethod: "background" | "foreground";
-  /** KDE Wayland kdotool UUID handle (if available) */
+  /** KDE Wayland kdotool / KWin internalId UUID handle (if available) */
   kdotoolHandle?: string;
 }
 
@@ -908,6 +925,9 @@ export function resolveBackgroundRoute(
   }
   if (activeAgent === "claude-code" && availableAgents.includes("claude-code")) {
     return "cdp-claude";
+  }
+  if (activeAgent === "antigravity" && availableAgents.includes("antigravity")) {
+    return "cdp-antigravity";
   }
   // When agent is unknown, prefer Kilo Code as the "start with" agent
   if (activeAgent === "unknown" && availableAgents.includes("kilo-code")) {
@@ -1011,15 +1031,17 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
 
     if (rawProcessName && !isSupportedEditorProcessName(rawProcessName)) continue;
 
-    const titleMatch = title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|VSCodium|Code - OSS)/);
+    const titleMatch = title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|Antigravity|VSCodium|Code - OSS)/);
     const folderPath = titleMatch ? titleMatch[1].trim() : "";
     const processName = resolveDetectedWindowProcessName(rawProcessName, title);
     const normalizedProcessName = normalizeEditorProcessName(processName);
     const isKilo = normalizedProcessName === "kilocode" || title.includes("Kilo Code");
     const isKimi = title.includes("Kimi Code");
+    const isAntigravity = normalizedProcessName === "antigravity" || title.includes("Antigravity");
     const pipePath = resolveKiloPipePath(pid);
     const pipeExists = Boolean(pipePath);
     const agentState = findWindowAgentState(agentStates, title);
+    if (agentState?.isAuxiliary) continue;
     const activeAgent = agentState?.activeAgent ?? "unknown";
     const availableAgents = agentState?.availableAgents ?? [];
     const legacyExtension: DetectedWindow["extension"] = pipeExists
@@ -1028,6 +1050,8 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
       ? "kilo-code"
       : isKimi
       ? "kimi-code"
+      : isAntigravity
+      ? "antigravity"
       : "unknown";
     const backgroundRoute = resolveBackgroundRoute(activeAgent, availableAgents, pipeExists);
     const desktopAssignment = desktopByHandle.get(handle);
@@ -1053,6 +1077,98 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
     });
   }
 
+  // KDE Wayland fast path: one KWin scripting snapshot gives exact Activity,
+  // per-activity desktop UUID & name, and geometry for every window without
+  // racing kdotool subprocesses or confusing desktops across Activities.
+  if (useWaylandFallback) {
+    const snapshot = getKwinSnapshot();
+    if (snapshot) {
+      const currentDesktopId = snapshot.currentDesktop?.id;
+      for (const win of snapshot.windows) {
+        if (!win.caption || !isEditorWindowTitle(win.caption)) continue;
+
+        let rawProcessName = win.resourceName || win.resourceClass || "";
+        if (win.pid) {
+          try {
+            const comm = execSync(`ps -p ${win.pid} -o comm=`, { encoding: "utf-8", timeout: 2000 }).trim();
+            if (comm) rawProcessName = comm;
+          } catch {
+            // keep resourceName / resourceClass
+          }
+        }
+        const processName = resolveDetectedWindowProcessName(rawProcessName, win.caption);
+        if (!isSupportedEditorProcessName(processName)) continue;
+
+        const titleMatch = win.caption.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|Antigravity|VSCodium|Code - OSS)/);
+        const folderPath = titleMatch ? titleMatch[1].trim() : "";
+        const normalizedProcessName = normalizeEditorProcessName(processName);
+        const isKilo = normalizedProcessName === "kilocode" || win.caption.includes("Kilo Code");
+        const isKimi = win.caption.includes("Kimi Code");
+        const isAntigravity = normalizedProcessName === "antigravity" || win.caption.includes("Antigravity");
+        const pipePath = resolveKiloPipePath(win.pid);
+        const pipeExists = Boolean(pipePath);
+        const agentState = findWindowAgentState(agentStates, win.caption);
+        if (agentState?.isAuxiliary) continue;
+        const activeAgent = agentState?.activeAgent ?? "unknown";
+        const availableAgents = agentState?.availableAgents ?? [];
+        const legacyExtension: DetectedWindow["extension"] = pipeExists
+          ? "kilo-code"
+          : isKilo
+          ? "kilo-code"
+          : isKimi
+          ? "kimi-code"
+          : isAntigravity
+          ? "antigravity"
+          : "unknown";
+        const backgroundRoute = resolveBackgroundRoute(activeAgent, availableAgents, pipeExists);
+        const sendMethod: DetectedWindow["sendMethod"] =
+          backgroundRoute === "foreground" ? "foreground" : "background";
+        const extension: DetectedWindow["extension"] =
+          activeAgent === "unknown" ? legacyExtension : activeAgent;
+        const primaryDesktop = win.desktops[0];
+
+        results.push({
+          pid: win.pid,
+          handle: win.pid,
+          title: win.caption,
+          folderPath,
+          processName,
+          desktop: primaryDesktop?.name,
+          desktopId: primaryDesktop?.id,
+          isCurrentDesktop: Boolean(
+            primaryDesktop && currentDesktopId && primaryDesktop.id === currentDesktopId && win.isCurrentActivity
+          ),
+          activity: win.activityName ?? undefined,
+          activityId: win.activityId ?? undefined,
+          isCurrentActivity: win.isCurrentActivity,
+          geometry: {
+            x: win.x,
+            y: win.y,
+            width: win.width,
+            height: win.height,
+            maximizeMode: win.maximizeMode,
+            minimized: win.minimized,
+          },
+          resourceClass: win.resourceClass || undefined,
+          resourceName: win.resourceName || undefined,
+          extension,
+          activeAgent,
+          availableAgents,
+          backgroundRoute,
+          pipePath: pipeExists ? pipePath : null,
+          sendMethod,
+          kdotoolHandle: win.id,
+        });
+      }
+
+      if (results.length > 0) {
+        lastDetectWindowsResult = results;
+        lastDetectWindowsAt = Date.now();
+        return results;
+      }
+    }
+  }
+
   // KDE Wayland kdotool path: when wmctrl found no editor windows, try
   // targeted title searches first. This finds actual windows rather than
   // background helper processes.
@@ -1063,13 +1179,15 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
       if (seenKdotoolHandles.has(win.handle)) continue;
       seenKdotoolHandles.add(win.handle);
 
-      const titleMatch = win.title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|VSCodium|Code - OSS)/);
+      const titleMatch = win.title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|Antigravity|VSCodium|Code - OSS)/);
       const folderPath = titleMatch ? titleMatch[1].trim() : "";
       const isKilo = win.processName === "kilocode" || win.title.includes("Kilo Code");
       const isKimi = win.title.includes("Kimi Code");
+      const isAntigravity = win.processName === "antigravity" || win.title.includes("Antigravity");
       const pipePath = resolveKiloPipePath(win.pid);
       const pipeExists = Boolean(pipePath);
       const agentState = findWindowAgentState(agentStates, win.title);
+      if (agentState?.isAuxiliary) continue;
       const activeAgent = agentState?.activeAgent ?? "unknown";
       const availableAgents = agentState?.availableAgents ?? [];
       const legacyExtension: DetectedWindow["extension"] = pipeExists
@@ -1078,6 +1196,8 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
         ? "kilo-code"
         : isKimi
         ? "kimi-code"
+        : isAntigravity
+        ? "antigravity"
         : "unknown";
       const backgroundRoute = resolveBackgroundRoute(activeAgent, availableAgents, pipeExists);
       const sendMethod: DetectedWindow["sendMethod"] =
@@ -1129,12 +1249,13 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
       if (seen.has(proc.pid)) continue;
       seen.add(proc.pid);
 
-      const titleMatch = proc.title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|VSCodium|Code - OSS)/);
+      const titleMatch = proc.title.match(/^(.+?)\s+-\s+(Visual Studio Code|Kilo Code|Kimi Code|Antigravity|VSCodium|Code - OSS)/);
       const folderPath = titleMatch ? titleMatch[1].trim() : "";
       const isKilo = proc.processName === "kilocode" || proc.title.includes("Kilo Code") || proc.title.includes("Kimi Code");
       const pipePath = resolveKiloPipePath(proc.pid);
       const pipeExists = Boolean(pipePath);
       const agentState = findWindowAgentState(agentStates, proc.title);
+      if (agentState?.isAuxiliary) continue;
       const activeAgent = agentState?.activeAgent ?? "unknown";
       const availableAgents = agentState?.availableAgents ?? [];
       const legacyExtension: DetectedWindow["extension"] = pipeExists
@@ -1176,8 +1297,17 @@ export interface AllWindowInfo {
   pid: number;
   title: string;
   processName: string;
-  /** KDE Wayland kdotool UUID handle (if available) */
+  /** KDE Wayland kdotool / KWin internalId UUID handle (if available) */
   kdotoolHandle?: string;
+  desktop?: string;
+  desktopId?: string;
+  isCurrentDesktop?: boolean;
+  activity?: string;
+  activityId?: string;
+  isCurrentActivity?: boolean;
+  resourceClass?: string;
+  resourceName?: string;
+  geometry?: KwinWindowGeometry;
 }
 
 /**
@@ -1188,8 +1318,56 @@ export interface AllWindowInfo {
 export function detectAllWindows(): AllWindowInfo[] {
   const windows: AllWindowInfo[] = [];
 
-  // On KDE Wayland, kdotool is the only reliable source for native windows.
-  // Use it as primary when available.
+  // On KDE Wayland, KWin scripting gives every window with exact Activity,
+  // per-activity desktop, class, and geometry in one call.
+  if (isWaylandSession()) {
+    const snapshot = getKwinSnapshot();
+    if (snapshot) {
+      const currentDesktopId = snapshot.currentDesktop?.id;
+      for (const win of snapshot.windows) {
+        const primaryDesktop = win.desktops[0];
+        let processName = win.resourceName || win.resourceClass || "";
+        if (win.pid) {
+          try {
+            const comm = execSync(`ps -p ${win.pid} -o comm=`, { encoding: "utf-8", timeout: 2000 }).trim();
+            if (comm) processName = comm;
+          } catch {
+            // keep resourceName / resourceClass
+          }
+        }
+        windows.push({
+          handle: win.pid || 0,
+          pid: win.pid || 0,
+          title: win.caption || win.resourceClass || "unknown",
+          processName: processName || "unknown",
+          kdotoolHandle: win.id,
+          desktop: primaryDesktop?.name,
+          desktopId: primaryDesktop?.id,
+          isCurrentDesktop: Boolean(
+            primaryDesktop && currentDesktopId && primaryDesktop.id === currentDesktopId && win.isCurrentActivity
+          ),
+          activity: win.activityName ?? undefined,
+          activityId: win.activityId ?? undefined,
+          isCurrentActivity: win.isCurrentActivity,
+          resourceClass: win.resourceClass || undefined,
+          resourceName: win.resourceName || undefined,
+          geometry: {
+            x: win.x,
+            y: win.y,
+            width: win.width,
+            height: win.height,
+            maximizeMode: win.maximizeMode,
+            minimized: win.minimized,
+          },
+        });
+      }
+      if (windows.length > 0) {
+        return windows;
+      }
+    }
+  }
+
+  // Fallback to kdotool when KWin scripting helper isn't available.
   if (hasKdotool()) {
     try {
       const kdotoolPath = getKdotoolPath();

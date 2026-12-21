@@ -182,7 +182,7 @@ export interface CdpLiveResult {
   ok: boolean;
   /** VS Code windows answering on the port */
   windows: number;
-  /** Agent panels open in them: claude-code, codex, kilo-code, kimi-code */
+  /** Agent panels open in them: claude-code, codex, kilo-code, kimi-code, antigravity */
   agents: string[];
   error?: string;
 }

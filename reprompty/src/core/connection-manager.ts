@@ -11,7 +11,7 @@ export interface VSCodeWindowConfig {
   windowTitle?: string;
   windowHandle?: number;
   method: "foreground" | "background";
-  extension?: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "unknown";
+  extension?: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity" | "unknown";
 }
 
 export interface VSCodeCLIConfig {

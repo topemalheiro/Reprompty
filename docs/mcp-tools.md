@@ -173,7 +173,7 @@ Saves a VS Code window as a connection that you can send prompts to.
 | `name` | Yes | A short name, for example `shop-web`. You can use it in place of the ID. |
 | `config.windowTitle` | Yes | Text in the window's title that finds the window. Use the project's folder name: the full title changes whenever another file is opened. |
 | `config.method` | Yes | `background`. |
-| `config.extension` | No | Which agent panel to type into when the window has several: `claude-code`, `codex`, `kilo-code` or `kimi-code`. By default the prompt goes to the active panel. |
+| `config.extension` | No | Which agent panel to type into when the window has several: `claude-code`, `codex`, `kilo-code`, `kimi-code` or `antigravity`. By default the prompt goes to the active panel. |
 | `config.socketPath` | No | Kilo Code only: the window's `pipePath` from `detect_windows`. Prompts then go through Kilo Code's own channel, which is faster. |
 
 Works on: Windows 11 and KDE Plasma 6.
@@ -344,6 +344,120 @@ Deletes a saved preset.
 | Argument | Required | Meaning |
 | --- | --- | --- |
 | `name` | Yes | The preset's name. |
+
+Works on: Windows 11 and KDE Plasma 6.
+
+## Activities and Activities Presets
+
+KDE Plasma 6 Activities let you separate work into independent spaces. On Linux, Reprompty talks directly to KDE's `ActivityManager` and KWin scripting (never switching your Activity or desktop behind your back).
+
+### `list_activities`
+
+Lists KDE Plasma Activities with their UUID, name, description, icon, state, and whether each is current.
+
+No arguments.
+
+Works on: KDE Plasma 6.
+
+### `ensure_activity`
+
+Ensures a KDE Plasma Activity exists by name without switching to it. When supported, clones Base's wallpaper and desktop layout.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Activity name. |
+| `cloneBase` | No | Clone Base wallpaper and desktop layout when creating (default `true`). |
+
+Works on: KDE Plasma 6.
+
+### `rename_activity`
+
+Renames an existing KDE Plasma Activity by name or UUID without switching.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `activity` | Yes | Current Activity name or UUID. |
+| `newName` | Yes | New Activity name. |
+
+Works on: KDE Plasma 6.
+
+### `remove_activity`
+
+Removes a KDE Plasma Activity by name or UUID. Refuses to remove the last remaining activity.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `activity` | Yes | Activity name or UUID to remove. |
+
+Works on: KDE Plasma 6.
+
+### `move_window_to_activity`
+
+Moves a window to a KDE Plasma Activity (and optionally a virtual desktop) without switching the user's Activity or desktop.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `activity` | Yes | Target Activity name or UUID (created if missing). |
+| `windowHandle` | No | KWin / kdotool window UUID (`{...}`) from `detect_windows` or `detect_all_windows`. |
+| `windowTitle` | No | Window title substring if `windowHandle` is omitted. |
+| `desktop` | No | Optional virtual desktop name. |
+| `desktopId` | No | Optional virtual desktop UUID. |
+
+Works on: KDE Plasma 6.
+
+### `save_activity_preset`
+
+Saves a granular Activities Preset: VS Code windows, optional non-editor apps (such as browsers), window geometries, side panel width, virtual desktops, and KDE Activity scope.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Preset name. |
+| `activity` | No | KDE Activity name or UUID to snapshot (omit or `"all"` for all Activities). |
+| `includeApps` | No | Include non-editor windows such as browsers (default `true`). |
+| `skipAutostart` | No | Mark autostart apps as skipped so reboot restore doesn't double-launch them (default `true`). |
+| `loadOnStartup` | No | Whether to restore this preset automatically when Reprompty starts. |
+
+Works on: Windows 11 and KDE Plasma 6 (Activities, app geometries, and autostart detection are KDE Plasma 6).
+
+### `load_activity_preset`
+
+Restores a saved Activity preset: ensures Activities and desktops exist, spawns missing VS Code and non-autostart app windows, and snaps every window back to its saved Activity, desktop, geometry, and side panel width.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Preset name to load. |
+| `targetActivity` | No | Load all windows from this preset into a specific Activity (merge across Activities). |
+| `skipAutostart` | No | Skip apps detected in autostart (default `true`). |
+
+Works on: Windows 11 and KDE Plasma 6.
+
+### `list_activity_presets`
+
+Lists saved Activities Presets with their Activity scope, startup flag, window counts, and the global `restorePresetsOnStartup` setting.
+
+No arguments.
+
+Works on: Windows 11 and KDE Plasma 6.
+
+### `delete_activity_preset`
+
+Deletes a saved Activity preset by name.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Preset name to delete. |
+
+Works on: Windows 11 and KDE Plasma 6.
+
+### `set_activity_preset_startup`
+
+Turns automatic startup restore on or off for a specific preset and/or globally.
+
+| Argument | Required | Meaning |
+| --- | --- | --- |
+| `name` | No | Preset name to update. |
+| `loadOnStartup` | No | Required when `name` is given. |
+| `restorePresetsOnStartup` | No | Global toggle: restore checked presets when Reprompty starts after reboot. |
 
 Works on: Windows 11 and KDE Plasma 6.
 

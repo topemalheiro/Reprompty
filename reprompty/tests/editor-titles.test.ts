@@ -15,6 +15,7 @@ describe("isEditorWindowTitle", () => {
     expect(isEditorWindowTitle("repo - VSCodium")).toBe(true);
     expect(isEditorWindowTitle("repo - Kilo Code")).toBe(true);
     expect(isEditorWindowTitle("repo - Kimi Code")).toBe(true);
+    expect(isEditorWindowTitle("repo - Antigravity")).toBe(true);
   });
 
   it("ignores other windows", () => {

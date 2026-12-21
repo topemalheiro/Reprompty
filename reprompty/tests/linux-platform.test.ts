@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildKiloPipeCandidates,
   fallbackProcessNameFromTitle,
+  getWorkspacePathFromPid,
   isSupportedEditorProcessName,
   normalizeEditorProcessName,
   resolveDetectedWindowProcessName,
@@ -24,6 +25,7 @@ describe("linux detection helpers", () => {
     expect(isSupportedEditorProcessName("codium")).toBe(true);
     expect(isSupportedEditorProcessName("kilocode")).toBe(true);
     expect(isSupportedEditorProcessName("kimi-code")).toBe(true);
+    expect(isSupportedEditorProcessName("antigravity")).toBe(true);
     expect(isSupportedEditorProcessName("code.exe")).toBe(true);
     expect(isSupportedEditorProcessName("cursor")).toBe(false);
     expect(isSupportedEditorProcessName("nvim")).toBe(false);
@@ -37,6 +39,7 @@ describe("linux detection helpers", () => {
     expect(fallbackProcessNameFromTitle("repo - VSCodium")).toBe("code");
     expect(fallbackProcessNameFromTitle("repo - Kilo Code")).toBe("kilocode");
     expect(fallbackProcessNameFromTitle("repo - Kimi Code")).toBe("kimi-code");
+    expect(fallbackProcessNameFromTitle("repo - Antigravity")).toBe("antigravity");
   });
 
   it("builds pipe candidates for kilo and legacy roo naming on Linux", () => {
@@ -52,6 +55,7 @@ describe("linux detection helpers", () => {
     expect(resolveBackgroundRoute("kilo-code", ["kilo-code"], false)).toBe("cdp-kilo");
     expect(resolveBackgroundRoute("codex", ["codex"], false)).toBe("cdp-codex");
     expect(resolveBackgroundRoute("claude-code", ["claude-code"], false)).toBe("cdp-claude");
+    expect(resolveBackgroundRoute("antigravity", ["antigravity"], false)).toBe("cdp-antigravity");
   });
 
   it("defaults unknown agent to cdp-kilo when Kilo Code is available", () => {
@@ -63,5 +67,11 @@ describe("linux detection helpers", () => {
   it("falls back to foreground when no agent is available", () => {
     expect(resolveBackgroundRoute("unknown", [], false)).toBe("foreground");
     expect(resolveBackgroundRoute("unknown", [], true)).toBe("foreground");
+  });
+
+  it("does not fall back to shared /proc/<pid>/cmdline for Untitled (Workspace) windows", () => {
+    expect(
+      getWorkspacePathFromPid(process.pid, "main.cpp - Untitled (Workspace) - Visual Studio Code")
+    ).toBeNull();
   });
 });

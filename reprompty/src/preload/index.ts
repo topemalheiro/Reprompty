@@ -58,9 +58,46 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.removeAllListeners("script-status-changed");
   },
 
-  // Portainer proxy (bypasses renderer self-signed cert restrictions)
+  // Portainer proxy (bypasses renderer self-signed cert restrictions) & optional auto-login
   portainerFetch: (method: string, url: string, body?: string) =>
     ipcRenderer.invoke("portainer-fetch", method, url, body),
+  portainerGetAuthStatus: () => ipcRenderer.invoke("portainer-get-auth-status"),
+  portainerSaveAuth: (args: { username: string; password?: string; autoLogin: boolean }) =>
+    ipcRenderer.invoke("portainer-save-auth", args),
+  portainerClearAuth: () => ipcRenderer.invoke("portainer-clear-auth"),
+  portainerAutoLoginWebview: (webContentsId: number) =>
+    ipcRenderer.invoke("portainer-auto-login-webview", webContentsId),
+
+  // KDE Activities & Activities Presets
+  listActivities: () => ipcRenderer.invoke("activities-list"),
+  ensureActivity: (name: string) => ipcRenderer.invoke("activities-ensure", name),
+  switchActivity: (activity: string) => ipcRenderer.invoke("activities-switch", activity),
+  listActivityPresets: () => ipcRenderer.invoke("activity-presets-list"),
+  saveActivityPreset: (args: {
+    name: string;
+    activity?: string;
+    includeApps?: boolean;
+    skipAutostart?: boolean;
+    loadOnStartup?: boolean;
+  }) => ipcRenderer.invoke("activity-presets-save", args),
+  loadActivityPreset: (args: { name: string; targetActivity?: string; skipAutostart?: boolean }) =>
+    ipcRenderer.invoke("activity-presets-load", args),
+  deleteActivityPreset: (name: string) => ipcRenderer.invoke("activity-presets-delete", name),
+  setPresetLoadOnStartup: (name: string, loadOnStartup: boolean) =>
+    ipcRenderer.invoke("activity-presets-set-startup", name, loadOnStartup),
+  setPresetWindowEnabled: (name: string, windowId: string, enabled: boolean) =>
+    ipcRenderer.invoke("activity-presets-set-window-enabled", name, windowId, enabled),
+  setRestorePresetsOnStartup: (enabled: boolean) =>
+    ipcRenderer.invoke("activity-presets-set-global-startup", enabled),
+  restoreStartupPresetsNow: () => ipcRenderer.invoke("activity-presets-restore-now"),
+  onLastSessionUpdated: (callback: (summary: unknown) => void) => {
+    ipcRenderer.on("last-session-updated", (_event, summary) => callback(summary));
+  },
+  removeLastSessionListener: () => {
+    ipcRenderer.removeAllListeners("last-session-updated");
+  },
+  setActiveTabState: (tab: string) => ipcRenderer.invoke("app-set-active-tab", tab),
+  getInitialTab: () => ipcRenderer.invoke("app-get-initial-tab"),
 
   // Llama.cpp preset management + server control
   llamaListPresets: () => ipcRenderer.invoke("llama-list-presets"),
@@ -92,6 +129,25 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   removeClaudeUsageListeners: () => {
     ipcRenderer.removeAllListeners("claude-usage-updated");
+  },
+
+  // Antigravity & Codex accounts, usage and throttles
+  getAntigravityUsage: () => ipcRenderer.invoke("antigravity-usage-get"),
+  refreshAntigravityUsage: () => ipcRenderer.invoke("antigravity-usage-refresh"),
+  setAntigravityThrottle: (patch: unknown) => ipcRenderer.invoke("antigravity-usage-set-throttle", patch),
+  onAntigravityUsageUpdated: (callback: (state: unknown) => void) => {
+    ipcRenderer.on("antigravity-usage-updated", (_event, state) => callback(state));
+  },
+  getCodexUsage: () => ipcRenderer.invoke("codex-usage-get"),
+  refreshCodexUsage: () => ipcRenderer.invoke("codex-usage-refresh"),
+  setCodexThrottle: (patch: unknown) => ipcRenderer.invoke("codex-usage-set-throttle", patch),
+  onCodexUsageUpdated: (callback: (state: unknown) => void) => {
+    ipcRenderer.on("codex-usage-updated", (_event, state) => callback(state));
+  },
+  setAgentAccountsViewing: (viewing: boolean) => ipcRenderer.invoke("agent-accounts-set-viewing", viewing),
+  removeAgentAccountListeners: () => {
+    ipcRenderer.removeAllListeners("antigravity-usage-updated");
+    ipcRenderer.removeAllListeners("codex-usage-updated");
   },
 
   // Generic MCP tool runner (for save/load task presets, etc.)

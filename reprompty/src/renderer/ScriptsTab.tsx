@@ -94,6 +94,46 @@ const BUILT_IN_MCP_TOOLS = [
     name: "duplicate_workspace_in_new_window",
     description: "Open the current workspace again in a new VS Code window. Optionally apply a layout slot.",
   },
+  {
+    name: "list_activities",
+    description: "List KDE Plasma Activities and which one is current.",
+  },
+  {
+    name: "ensure_activity",
+    description: "Create a KDE Plasma Activity by name if missing without switching to it.",
+  },
+  {
+    name: "rename_activity",
+    description: "Rename an existing KDE Plasma Activity by name or UUID without switching.",
+  },
+  {
+    name: "remove_activity",
+    description: "Remove a KDE Plasma Activity by name or UUID (keeps the last remaining one).",
+  },
+  {
+    name: "move_window_to_activity",
+    description: "Move a window to a KDE Plasma Activity (and optional desktop) without switching.",
+  },
+  {
+    name: "save_activity_preset",
+    description: "Snapshot an Activity (or all Activities) with VS Code, apps, geometries, and side panel width.",
+  },
+  {
+    name: "load_activity_preset",
+    description: "Restore a saved Activity preset and snap windows back into place.",
+  },
+  {
+    name: "list_activity_presets",
+    description: "List saved Activities Presets with scope, startup flag, and window counts.",
+  },
+  {
+    name: "delete_activity_preset",
+    description: "Delete a saved Activity preset by name.",
+  },
+  {
+    name: "set_activity_preset_startup",
+    description: "Toggle startup restore for a preset or the global reboot-restore setting.",
+  },
 ];
 
 function detectTypeFromPath(filePath: string): string {
@@ -760,6 +800,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: "#9fd0ff",
     marginBottom: "6px",
     fontSize: "12px",
+    overflowWrap: "anywhere",
   },
   explainerText: {
     fontSize: "12px",

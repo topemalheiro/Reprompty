@@ -73,6 +73,7 @@ const AGENT_NAMES: Record<string, string> = {
   codex: "Codex",
   "kilo-code": "Kilo Code",
   "kimi-code": "Kimi Code",
+  antigravity: "Antigravity",
 };
 
 export function defaultCdpPort(): string {

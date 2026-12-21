@@ -8,10 +8,10 @@ interface DetectedWindow {
   processName: string;
   desktop?: string;
   isCurrentDesktop?: boolean;
-  extension: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "unknown";
-  activeAgent: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "unknown";
-  availableAgents: Array<"kilo-code" | "claude-code" | "codex" | "kimi-code">;
-  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "foreground";
+  extension: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity" | "unknown";
+  activeAgent: "kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity" | "unknown";
+  availableAgents: Array<"kilo-code" | "claude-code" | "codex" | "kimi-code" | "antigravity">;
+  backgroundRoute: "ipc-kilo" | "cdp-kilo" | "cdp-claude" | "cdp-codex" | "cdp-kimi" | "cdp-antigravity" | "foreground";
   pipePath: string | null;
   sendMethod: "background" | "foreground";
 }
