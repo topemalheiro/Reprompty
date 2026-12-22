@@ -426,14 +426,13 @@ if (!win) {{
   if (opts.minimized !== null) {{
     win.minimized = opts.minimized;
   }}
-  __repromptyResult = JSON.stringify({{
+  const __result = {{
     success: true,
     handle: String(win.internalId),
     activities: Array.from(win.activities || []).map(String),
     desktops: (win.desktops || []).map(d => ({{ id: String(d.id), name: String(d.name || "") }})),
     onAllDesktops: Boolean(win.onAllDesktops),
     desktopMatched,
-    ...(desktopMatchError ? {{ desktopMatchError }} : {{}}),
     frameGeometry: {{
       x: Math.round(win.frameGeometry.x),
       y: Math.round(win.frameGeometry.y),
@@ -442,7 +441,11 @@ if (!win) {{
       maximizeMode: Number(win.maximizeMode || 0),
       minimized: Boolean(win.minimized),
     }},
-  }});
+  }};
+  if (desktopMatchError) {{
+    __result.desktopMatchError = desktopMatchError;
+  }}
+  __repromptyResult = JSON.stringify(__result);
 }}
 """
     raw = run_kwin_js(bus, body)

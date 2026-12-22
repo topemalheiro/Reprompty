@@ -1073,4 +1073,10 @@ describe("activity-preset-manager", () => {
     });
     expect(timedOut).toEqual({ ready: false, aborted: false, attempts: 1, lastReason: "no dbus" });
   });
+
+  it("keeps KWin JS in kwin-activities.py free of object spread syntax unsupported by QJSEngine", () => {
+    const scriptPath = path.resolve(__dirname, "..", "linux", "kwin-activities.py");
+    const source = fs.readFileSync(scriptPath, "utf-8");
+    expect(source).not.toMatch(/\.\.\.\s*\(/);
+  });
 });
