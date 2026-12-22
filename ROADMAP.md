@@ -1,14 +1,24 @@
+# New Roadmap
+
+* Script that opens through the available displays, all the modified files with some form hierarchy, ON EVERY PROMPT LOOP.
+
+
+
+
+
+
+
 # Roadmap
 
 What's planned for Reprompty, roughly in order. Ideas and feedback are welcome in [GitHub issues](https://github.com/topemalheiro/Reprompty/issues).
 
 ## At a glance
 
-| When | What |
-| --- | --- |
-| Now | Workspace setup and restore on KDE Plasma, agent status dashboard, shut down when all agents are done, usage throttle, read agent replies, panel checks |
-| Next | Master agent mode, files viewer, shared chat history, event triggers, prompt templates, task queue, Windows parity, security hardening, Electron upgrade, automatic updates, AUR and winget packages |
-| Later | Local explainer agent, account switching, remote desktop, more editors, GNOME and macOS, MCP server on npm |
+| When  | What                                                                                                                                                                                                 |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Now   | Workspace setup and restore on KDE Plasma, agent status dashboard, shut down when all agents are done, usage throttle, read agent replies, panel checks                                              |
+| Next  | Master agent mode, files viewer, shared chat history, event triggers, prompt templates, task queue, Windows parity, security hardening, Electron upgrade, automatic updates, AUR and winget packages |
+| Later | Local explainer agent, account switching, remote desktop, more editors, GNOME and macOS, MCP server on npm                                                                                           |
 
 ## Main features
 
