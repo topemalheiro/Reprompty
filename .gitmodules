@@ -1,0 +1,3 @@
+[submodule "NermClaw"]
+	path = NermClaw
+	url = https://github.com/topemalheiro/NermClaw.git
