@@ -24,7 +24,7 @@ WORK_DIR="${WORK_DIR:-$HOME/Projects/Work}"
 TASKS_DIR="${TASKS_DIR:-$WORK_DIR/Tasks}"
 OPEN_FILE="${OPEN_FILE:-}"  # a file in the new task to open with the workspace
 TEMPLATE_DIR="$TASKS_DIR/0 Example Task"
-LAYOUT_DUAL="$(dirname "$(realpath "$0")")/../reprompty/linux/layout-dual.sh"
+LAYOUT_DUAL="$(dirname "$(realpath "$0")")/../linux/layout-dual.sh"
 KDOTOOL="$HOME/.local/bin/kdotool"
 
 STATE_DIR="$HOME/.local/share/reprompty-new-task"

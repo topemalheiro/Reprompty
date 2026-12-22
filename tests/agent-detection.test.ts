@@ -535,7 +535,7 @@ describe("agent detection helpers", () => {
   it("matches window agent state by the visible VS Code title", () => {
     const states: WindowAgentState[] = [
       {
-        pageTitle: "Mascot.txt - Reprompty - Visual Studio Code",
+        pageTitle: "README.md - Reprompty - Visual Studio Code",
         activeAgent: "codex",
         availableAgents: ["claude-code", "codex", "antigravity"],
       },
@@ -549,7 +549,7 @@ describe("agent detection helpers", () => {
     expect(
       findWindowAgentState(
         states,
-        "Mascot.txt - Reprompty - Visual Studio Code"
+        "README.md - Reprompty - Visual Studio Code"
       )?.activeAgent
     ).toBe("codex");
     expect(

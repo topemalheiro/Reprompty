@@ -46,5 +46,9 @@ logs/security/
 gitignoreShite/
 
 # Built Electron apps (too large for GitHub)
-reprompty/release*/
-reprompty/reprompty-cdp-debug.log
+release*/
+reprompty-cdp-debug.log
+
+# Python virtualenvs and caches
+scripts/__pycache__/
+scripts/.venv/

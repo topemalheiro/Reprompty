@@ -10,7 +10,7 @@ let esbuild: typeof import("esbuild") | null = null;
 try {
   esbuild = await import("esbuild");
 } catch {
-  console.warn("Skipping the MCP stdio test: esbuild is not installed (run npm install in reprompty/).");
+  console.warn("Skipping the MCP stdio test: esbuild is not installed (run npm install).");
 }
 
 const tempDirs: string[] = [];

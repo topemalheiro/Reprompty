@@ -2,10 +2,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
-const repoRoot = path.resolve(__dirname, "..", "..");
+const repoRoot = path.resolve(__dirname, "..");
 const read = (relativePath: string) => fs.readFileSync(path.join(repoRoot, relativePath));
 
-const SKILL = "reprompty/resources/agent-guide.md";
+const SKILL = "resources/agent-guide.md";
 
 // Parsed as text: importing src/mcp/index.ts would start the managers and write ~/.reprompty.
 function builtInToolNames(source: string): string[] {
@@ -17,7 +17,7 @@ function builtInToolNames(source: string): string[] {
 
 describe("docs sync", () => {
   const skillText = read(SKILL).toString("utf-8");
-  const toolNames = builtInToolNames(read("reprompty/src/mcp/index.ts").toString("utf-8"));
+  const toolNames = builtInToolNames(read("src/mcp/index.ts").toString("utf-8"));
 
   it("gives the skill the name and description agents need to load it", () => {
     expect(skillText).toMatch(/^---\r?\nname: reprompty\r?\ndescription: \S.*\r?\n---\r?\n/);

@@ -54,7 +54,7 @@ Then, on both (open a new terminal on Windows so it finds Git and Node):
 
 ```bash
 git clone https://github.com/topemalheiro/Reprompty.git
-cd Reprompty/reprompty
+cd Reprompty
 npm install
 npm run setup
 npm start
@@ -80,7 +80,7 @@ Then reload your agent (for an agent inside VS Code, reload the window) and ask 
 To connect an agent by hand instead, point it at the MCP server, for example for Claude Code:
 
 ```bash
-claude mcp add --scope user reprompty -- node /path/to/Reprompty/reprompty/dist/mcp/server.js
+claude mcp add --scope user reprompty -- node /path/to/Reprompty/dist/mcp/server.js
 ```
 
 The server doesn't need the Reprompty app to be open.

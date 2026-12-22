@@ -34,10 +34,10 @@ The slots' positions and sizes live in `~/.reprompty/layouts.json`; set them for
 
 | Slot | Command |
 | --- | --- |
-| A | `<Reprompty folder>/reprompty/linux/layout-dual.sh` |
-| B | `<Reprompty folder>/reprompty/linux/layout-single.sh` |
+| A | `<Reprompty folder>/linux/layout-dual.sh` |
+| B | `<Reprompty folder>/linux/layout-single.sh` |
 
-`<Reprompty folder>` is the folder you cloned Reprompty into. Use the full path; `realpath reprompty/linux/layout-dual.sh`, run in that folder, prints it.
+`<Reprompty folder>` is the folder you cloned Reprompty into. Use the full path; `realpath linux/layout-dual.sh`, run in that folder, prints it.
 
 ## How it works
 
@@ -51,13 +51,13 @@ The slots' positions and sizes live in `~/.reprompty/layouts.json`; set them for
 | `~/.local/share/applications/*.desktop` | The launcher that KDE runs for each shortcut |
 | `~/.config/kglobalshortcutsrc` | Which key runs which launcher |
 | `~/.reprompty/layouts.json` | The layout slots |
-| `reprompty/linux/layout-dual.sh`, `layout-single.sh` | The commands for slots A and B |
+| `linux/layout-dual.sh`, `layout-single.sh` | The commands for slots A and B |
 | `VSCodeSidePanelLayout/linux_layout.py` | The layout script |
 
 ## Troubleshooting
 
 - **The key does nothing, or runs an old command after you edited a launcher by hand.** KDE keeps the command it read when the shortcut was registered. Run `kbuildsycoca6`, then remove the shortcut and add it again, or log out and back in.
-- **You want to check the command itself.** Run it in a terminal, for example `<Reprompty folder>/reprompty/linux/layout-dual.sh`, with a VS Code window open on the same desktop, and read what it prints.
+- **You want to check the command itself.** Run it in a terminal, for example `<Reprompty folder>/linux/layout-dual.sh`, with a VS Code window open on the same desktop, and read what it prints.
 - **Another app already uses the key.** Find it with `grep -E "Ctrl\+Alt\+(N|V)" ~/.config/kglobalshortcutsrc` and change one of the two shortcuts in System Settings.
 - **The window lands in the wrong place.** Set the slot's `windowX`, `windowY`, `windowWidth` and `windowHeight` for your monitors in `~/.reprompty/layouts.json`.
 - **"No VS Code window found".** Open a VS Code window on the current desktop first.
