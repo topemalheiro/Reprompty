@@ -1,6 +1,9 @@
-# New Roadmap
+# TODO RN from Roadmap
 
 * Script that opens through the available displays, all the modified files with some form hierarchy, ON EVERY PROMPT LOOP.
+* Shortcut to open and ChatGPT, Gemini and Claude (not with Edge we're gonna have to change it to Chromium or an even lighter electron idk.)
+* (ADD SCRIPT MANAGEMENT AS REPROMPTY RESPONSABILITY) Script to open all dropdown in vs code extensions.
+* update bun and dependencies
 
 
 
