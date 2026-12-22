@@ -34,22 +34,19 @@ export async function listAntigravityPanels(port: number): Promise<AntigravityPa
   return panels;
 }
 
-/** Read current model label and plan name (read-only; opens & closes menu without changing anything). */
-export async function readAntigravityPanelInfo(
-  port: number
-): Promise<{ plan?: string; currentModel?: string; window?: string } | null> {
-  const panels = await listAntigravityPanels(port).catch(() => []);
-  if (panels.length === 0) return null;
-  const panel = panels[0];
-  const script = `
-  (async () => {
-    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+/**
+ * Builds a passive, read-only script that reads the current model label from
+ * the button's aria-label (and the plan footer only if the menu is already open).
+ * Never clicks the model selector or dispatches Escape, so polling can't flash
+ * the dropdown open while the user is working.
+ */
+export function buildAntigravityInfoScript(): string {
+  return `
+  (() => {
     const btn = document.querySelector('button[aria-label^="Select model"]');
     if (!btn) return { error: 'no_model_button' };
     const aria = btn.getAttribute('aria-label') || '';
     const currentModel = aria.replace(/^Select model,\\s*current:\\s*/i, '').trim() || btn.textContent?.trim() || null;
-    btn.click();
-    await sleep(220);
     const footer = document.querySelector('[data-testid="model-selector-plan-footer"]');
     let plan = null;
     if (footer) {
@@ -58,12 +55,19 @@ export async function readAntigravityPanelInfo(
       const match = /^(Google AI Ultra|Google AI Pro|Google AI Plus|Team Premium|Team Standard|Gemini Enterprise|Free)/i.exec(txt);
       plan = match ? match[1] : txt.split(/Higher limits|Upgrade/i)[0].trim() || null;
     }
-    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
     return { currentModel, plan };
   })()
   `;
-  const res = await runPageScript(panel.target, script, 8000).catch(() => null);
+}
+
+/** Passively read current model label (and plan name if the menu is already open). */
+export async function readAntigravityPanelInfo(
+  port: number
+): Promise<{ plan?: string; currentModel?: string; window?: string } | null> {
+  const panels = await listAntigravityPanels(port).catch(() => []);
+  if (panels.length === 0) return null;
+  const panel = panels[0];
+  const res = await runPageScript(panel.target, buildAntigravityInfoScript(), 5000).catch(() => null);
   if (!res || res.error) return null;
   return {
     window: panel.window,

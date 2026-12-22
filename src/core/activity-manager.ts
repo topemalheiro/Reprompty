@@ -70,6 +70,7 @@ export interface MoveWindowOptions {
   activity?: string;
   desktopId?: string;
   desktopName?: string;
+  onAllDesktops?: boolean;
   geometry?: KwinWindowGeometry;
 }
 
@@ -78,8 +79,19 @@ export interface MoveWindowResult {
   handle?: string;
   activities?: string[];
   desktops?: Array<{ id: string; name: string }>;
+  onAllDesktops?: boolean;
   desktopMatched?: boolean | { id: string; name: string } | null;
+  desktopMatchError?: string;
+  frameGeometry?: KwinWindowGeometry;
   error?: string;
+}
+
+export interface KwinReadyResult {
+  ready: boolean;
+  currentActivity?: string;
+  currentDesktop?: string;
+  desktopCount?: number;
+  reason?: string;
 }
 
 const HELPER_TIMEOUT_MS = 12000;
@@ -88,14 +100,14 @@ function helperPath(): string {
   return appResource("linux", "kwin-activities.py");
 }
 
-function runHelper<T>(args: string[]): T | null {
+function runHelper<T>(args: string[], timeoutMs = HELPER_TIMEOUT_MS): T | null {
   if (process.platform !== "linux") return null;
   const script = helperPath();
   if (!fs.existsSync(script)) return null;
   try {
     const raw = execFileSync("python3", [script, ...args], {
       encoding: "utf-8",
-      timeout: HELPER_TIMEOUT_MS,
+      timeout: timeoutMs,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
     if (!raw) return null;
@@ -121,6 +133,19 @@ function runHelper<T>(args: string[]): T | null {
 
 export function isActivitiesSupported(): boolean {
   return process.platform === "linux" && fs.existsSync(helperPath());
+}
+
+export function checkKwinReady(timeoutMs = 3500): KwinReadyResult {
+  if (process.platform !== "linux") return { ready: true };
+  const res = runHelper<KwinReadyResult>(["check-ready"], timeoutMs);
+  if (!res) return { ready: false, reason: "kwin-activities.py is unavailable" };
+  return {
+    ready: Boolean(res.ready),
+    currentActivity: res.currentActivity,
+    currentDesktop: res.currentDesktop,
+    desktopCount: res.desktopCount,
+    reason: res.reason ?? (res as { error?: string }).error,
+  };
 }
 
 export function listActivities(): ActivityInfo[] {
@@ -189,6 +214,9 @@ export function moveKwinWindow(handle: string, options: MoveWindowOptions): Move
   }
   const args = ["move-window", handle];
   if (options.activity) args.push("--activity", options.activity);
+  if (typeof options.onAllDesktops === "boolean") {
+    args.push("--on-all-desktops", options.onAllDesktops ? "true" : "false");
+  }
   if (options.desktopId) args.push("--desktop-id", options.desktopId);
   if (options.desktopName) args.push("--desktop-name", options.desktopName);
   if (options.geometry) {

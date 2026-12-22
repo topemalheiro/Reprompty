@@ -832,7 +832,7 @@ export class ScriptManager extends EventEmitter {
       // Ignore kill errors, will force-kill below.
     }
 
-    setTimeout(() => {
+    const forceKillTimer = setTimeout(() => {
       const latest = this.scripts.get(id);
       if (latest && latest.status === "running" && pid) {
         try {
@@ -853,6 +853,7 @@ export class ScriptManager extends EventEmitter {
         }
       }
     }, 3000);
+    forceKillTimer.unref?.();
 
     return true;
   }

@@ -15,6 +15,7 @@ import {
   type DetectedWindow,
 } from "../platform/index.js";
 import {
+  checkKwinReady,
   ensureActivity,
   getCurrentActivityId,
   getKwinSnapshot,
@@ -79,6 +80,7 @@ export interface PresetWindowEntry {
   resourceClass?: string;
   desktopId?: string;
   desktopName: string;
+  onAllDesktops?: boolean;
   activityId?: string;
   activityName?: string;
   windowTitleHint: string;
@@ -376,6 +378,7 @@ export function normalizePreset(raw: unknown, fallbackName: string): ActivityPre
             resourceClass: typeof w.resourceClass === "string" ? w.resourceClass : undefined,
             desktopId: typeof w.desktopId === "string" ? w.desktopId : undefined,
             desktopName,
+            ...(w.onAllDesktops ? { onAllDesktops: true } : {}),
             activityId: typeof w.activityId === "string" ? w.activityId : undefined,
             activityName: typeof w.activityName === "string" ? w.activityName : undefined,
             windowTitleHint: title,
@@ -654,8 +657,9 @@ async function captureActivityPreset(
           command: launch?.command,
           args: launch?.args,
           resourceClass: win.resourceClass || win.processName,
-          desktopId: win.desktopId,
-          desktopName: win.desktop || "",
+          desktopId: win.onAllDesktops ? undefined : win.desktopId,
+          desktopName: win.onAllDesktops ? "" : win.desktop || "",
+          ...(win.onAllDesktops ? { onAllDesktops: true } : {}),
           activityId: win.activityId,
           activityName: win.activity,
           windowTitleHint: win.title,
@@ -698,23 +702,26 @@ async function captureActivityPreset(
     if (activityTarget) {
       // Only record desktops actually used by windows in this Activity (or the Activity's own desktops if current).
       for (const w of presetWindows) {
-        if (w.desktopName) addDesktop(w.desktopName, w.desktopId, w.activityId ?? activityTarget.id);
+        if (!w.onAllDesktops && w.desktopName) {
+          addDesktop(w.desktopName, w.desktopId, w.activityId ?? activityTarget.id);
+        }
       }
       if (snapshot && snapshot.currentActivity === activityTarget.id) {
         snapshot.desktops.forEach((d, idx) => addDesktop(d.name, d.id, activityTarget.id, idx));
       }
-    } else if (desktops.length > 0) {
-      desktops.forEach((d, idx) => {
-        const snapMatch = snapshot?.desktops[idx];
-        addDesktop(
-          d.name || `Desktop ${idx + 1}`,
-          snapMatch?.id,
-          snapshot?.currentActivity,
-          idx
-        );
+    } else if (snapshot?.desktops && snapshot.desktops.length > 0) {
+      snapshot.desktops.forEach((d, idx) => {
+        addDesktop(d.name || `Desktop ${idx + 1}`, d.id, snapshot.currentActivity, idx);
       });
       for (const w of presetWindows) {
-        if (w.desktopName) addDesktop(w.desktopName, w.desktopId, w.activityId);
+        if (!w.onAllDesktops && w.desktopName) addDesktop(w.desktopName, w.desktopId, w.activityId);
+      }
+    } else if (desktops.length > 0) {
+      desktops.forEach((d, idx) => {
+        addDesktop(d.name || `Desktop ${idx + 1}`, undefined, undefined, idx);
+      });
+      for (const w of presetWindows) {
+        if (!w.onAllDesktops && w.desktopName) addDesktop(w.desktopName, w.desktopId, w.activityId);
       }
     }
 
@@ -898,7 +905,8 @@ async function loadPresetObject(
     // Ensure desktops exist (for stock/current Activity).
     const existingDesktops = await listVirtualDesktops();
     const existingDesktopNames = new Set(existingDesktops.map((d) => d.name));
-    const currentActivity = isActivitiesSupported() ? getKwinSnapshot()?.currentActivity : null;
+    const kwinSnapshot = isActivitiesSupported() ? getKwinSnapshot() : null;
+    const currentActivity = kwinSnapshot?.currentActivity ?? null;
     const canEnsureDesktops =
       !isActivitiesSupported() ||
       !preset.activityId ||
@@ -906,12 +914,11 @@ async function loadPresetObject(
       overrideActivityId === currentActivity;
 
     if (canEnsureDesktops) {
-      const currentDesktopIds = new Set(
-        (isActivitiesSupported() ? getKwinSnapshot()?.desktops ?? [] : []).map((d) => d.id)
-      );
+      const currentDesktopIds = new Set((kwinSnapshot?.desktops ?? []).map((d) => d.id));
       for (const desktop of preset.desktops) {
         // On patched KWin with per-activity virtual desktops, never create a
-        // desktop belonging to a different Activity inside the current Activity.
+        // desktop belonging to a different Activity inside the current Activity,
+        // and never create duplicate-named desktops when one already exists.
         if (isActivitiesSupported() && currentActivity) {
           if (desktop.activityId && desktop.activityId !== currentActivity) continue;
           if (desktop.id && currentDesktopIds.has(desktop.id)) continue;
@@ -1051,8 +1058,10 @@ async function loadPresetObject(
     ) => {
       if (moveRes.success) {
         snapped++;
-        if (moveRes.desktopMatched === false && entry.desktopName) {
-          if (options.allowActivityVisitForRestore && targetActivity && entry.desktopId) {
+        if (moveRes.desktopMatched === false && !entry.onAllDesktops && entry.desktopName) {
+          if (moveRes.desktopMatchError) {
+            errors.push(`Failed to place "${entry.label}": ${moveRes.desktopMatchError}`);
+          } else if (options.allowActivityVisitForRestore && targetActivity && entry.desktopId) {
             deferredCrossActivity.push({ handle, entry, targetActivity });
           } else {
             errors.push(
@@ -1064,6 +1073,20 @@ async function loadPresetObject(
         errors.push(`Failed to snap "${entry.label}": ${moveRes.error}`);
       }
     };
+
+    const moveOptsForEntry = (
+      entry: PresetWindowEntry,
+      targetActivity: string | undefined
+    ) => ({
+      activity: targetActivity,
+      ...(entry.onAllDesktops
+        ? { onAllDesktops: true }
+        : {
+            desktopId: entry.desktopId,
+            desktopName: entry.desktopId ? undefined : entry.desktopName || undefined,
+          }),
+      geometry: entry.geometry,
+    });
 
     for (const w of activeWindows) {
       const targetActivity =
@@ -1083,12 +1106,7 @@ async function loadPresetObject(
         if (match.kdotoolHandle) usedHandles.add(match.kdotoolHandle);
 
         if (match.kdotoolHandle && isActivitiesSupported()) {
-          const moveRes = moveKwinWindow(match.kdotoolHandle, {
-            activity: targetActivity,
-            desktopId: w.desktopId,
-            desktopName: w.desktopId ? undefined : w.desktopName || undefined,
-            geometry: w.geometry,
-          });
+          const moveRes = moveKwinWindow(match.kdotoolHandle, moveOptsForEntry(w, targetActivity));
           recordSnapResult(match.kdotoolHandle, w, targetActivity, moveRes);
         } else if (w.desktopName && match.handle && match.desktop !== w.desktopName) {
           try {
@@ -1113,13 +1131,79 @@ async function loadPresetObject(
         if (!match?.kdotoolHandle || !isActivitiesSupported()) continue;
         usedHandles.add(match.kdotoolHandle);
 
-        const moveRes = moveKwinWindow(match.kdotoolHandle, {
-          activity: targetActivity,
-          desktopId: w.desktopId,
-          desktopName: w.desktopId ? undefined : w.desktopName || undefined,
-          geometry: w.geometry,
-        });
+        const moveRes = moveKwinWindow(match.kdotoolHandle, moveOptsForEntry(w, targetActivity));
         recordSnapResult(match.kdotoolHandle, w, targetActivity, moveRes);
+      }
+    }
+
+    // Also snap Reprompty's own window (position, maximize state, desktop, Activity).
+    // Retry once with a fresh snapshot if its KWin window handle rotated during startup.
+    if (preset.repromptyWindow && isActivitiesSupported()) {
+      const findRepWin = (list: AllWindowInfo[]) =>
+        list.find(
+          (live) =>
+            (live.resourceClass || live.resourceName || live.processName || "").toLowerCase() ===
+              "reprompty" && live.kdotoolHandle
+        );
+      let repWin = findRepWin(finalAll);
+      let repHandle = repWin?.kdotoolHandle;
+      if (repHandle) {
+        const rw = preset.repromptyWindow;
+        const repActivity =
+          overrideActivityId ??
+          (rw.activityName ? activityIdByName.get(rw.activityName.toLowerCase()) : undefined) ??
+          rw.activityId ??
+          rw.activityName;
+        const repOpts = {
+          activity: repActivity,
+          desktopId: rw.desktopId,
+          desktopName: rw.desktopId ? undefined : rw.desktopName || undefined,
+          geometry: rw.geometry,
+        };
+        let moveRes = moveKwinWindow(repHandle, repOpts);
+        if (!moveRes.success && moveRes.error?.includes("Window not found in KWin")) {
+          const refreshed = detectAllWindows();
+          const freshRepWin = findRepWin(refreshed);
+          if (freshRepWin?.kdotoolHandle && freshRepWin.kdotoolHandle !== repHandle) {
+            repWin = freshRepWin;
+            repHandle = freshRepWin.kdotoolHandle;
+            moveRes = moveKwinWindow(repHandle, repOpts);
+          }
+        }
+        if (moveRes.success) {
+          snapped++;
+          if (
+            moveRes.desktopMatched === false &&
+            rw.desktopName &&
+            options.allowActivityVisitForRestore &&
+            repActivity &&
+            rw.desktopId
+          ) {
+            deferredCrossActivity.push({
+              handle: repHandle,
+              entry: {
+                id: "reprompty-window",
+                app: "app",
+                label: "Reprompty",
+                desktopId: rw.desktopId,
+                desktopName: rw.desktopName,
+                activityId: repActivity,
+                activityName: rw.activityName,
+                windowTitleHint: "Reprompty",
+                geometry: rw.geometry,
+              },
+              targetActivity: repActivity,
+            });
+          } else if (moveRes.desktopMatched === false && rw.desktopName) {
+            errors.push(
+              moveRes.desktopMatchError
+                ? `Failed to place Reprompty: ${moveRes.desktopMatchError}`
+                : `Desktop "${rw.desktopName}" (${rw.desktopId ?? "no id"}) for Reprompty is not in the active Activity`
+            );
+          }
+        } else if (moveRes.error) {
+          errors.push(`Failed to snap Reprompty: ${moveRes.error}`);
+        }
       }
     }
 
@@ -1146,7 +1230,12 @@ async function loadPresetObject(
             continue;
           }
           switched = true;
-          await new Promise((resolve) => setTimeout(resolve, 200));
+          const waitUntil = Date.now() + 1000;
+          while (Date.now() < waitUntil) {
+            if (getCurrentActivityId() === actId) break;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          await new Promise((resolve) => setTimeout(resolve, 150));
           for (const item of items) {
             const res = moveKwinWindow(item.handle, {
               activity: actId,
@@ -1164,26 +1253,6 @@ async function loadPresetObject(
         if (switched && originalActivity) {
           setCurrentActivity(originalActivity);
         }
-      }
-    }
-
-    // Also snap Reprompty's own window (position, maximize state, desktop, Activity).
-    if (preset.repromptyWindow && isActivitiesSupported()) {
-      const repWin = finalAll.find(
-        (live) =>
-          (live.resourceClass || live.resourceName || live.processName || "").toLowerCase() ===
-            "reprompty" && live.kdotoolHandle
-      );
-      if (repWin?.kdotoolHandle) {
-        const rw = preset.repromptyWindow;
-        const moveRes = moveKwinWindow(repWin.kdotoolHandle, {
-          activity: rw.activityId ?? rw.activityName,
-          desktopId: rw.desktopId,
-          desktopName: rw.desktopId ? undefined : rw.desktopName || undefined,
-          geometry: rw.geometry,
-        });
-        if (moveRes.success) snapped++;
-        else if (moveRes.error) errors.push(`Failed to snap Reprompty: ${moveRes.error}`);
       }
     }
 
@@ -1311,6 +1380,70 @@ export function deleteActivityPreset(name: string): { success: boolean; error?: 
       success: false,
       error: error instanceof Error ? error.message : String(error),
     };
+  }
+}
+
+export interface CompositorReadinessOptions {
+  initialDelayMs?: number;
+  pollMs?: number;
+  timeoutMs?: number;
+  consecutiveOk?: number;
+  checkReady?: () => { ready: boolean; reason?: string } | Promise<{ ready: boolean; reason?: string }>;
+  shouldAbort?: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Wait until KWin VirtualDesktopManager and ActivityManager answer cleanly
+ * without injecting KWin scripts, so boot restore doesn't pile onto a startup stall.
+ */
+export async function waitForCompositorReady(
+  options: CompositorReadinessOptions = {}
+): Promise<{ ready: boolean; aborted: boolean; attempts: number; lastReason?: string }> {
+  const initialDelayMs = options.initialDelayMs ?? 3000;
+  const pollMs = options.pollMs ?? 1500;
+  const timeoutMs = options.timeoutMs ?? 60000;
+  const required = Math.max(1, options.consecutiveOk ?? 2);
+  const sleepFn = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const check = options.checkReady ?? (() => checkKwinReady());
+
+  if (!options.checkReady && (process.platform !== "linux" || !isActivitiesSupported())) {
+    return { ready: true, aborted: false, attempts: 0 };
+  }
+
+  if (options.shouldAbort?.()) return { ready: false, aborted: true, attempts: 0 };
+  if (initialDelayMs > 0) await sleepFn(initialDelayMs);
+
+  const deadline = Date.now() + timeoutMs;
+  let attempts = 0;
+  let okStreak = 0;
+  let lastReason: string | undefined;
+
+  while (true) {
+    if (options.shouldAbort?.()) {
+      return { ready: false, aborted: true, attempts, lastReason };
+    }
+    attempts++;
+    try {
+      const res = await check();
+      if (res.ready) {
+        okStreak++;
+        lastReason = undefined;
+        if (okStreak >= required) {
+          return { ready: true, aborted: false, attempts };
+        }
+      } else {
+        okStreak = 0;
+        lastReason = res.reason;
+      }
+    } catch (err) {
+      okStreak = 0;
+      lastReason = err instanceof Error ? err.message : String(err);
+    }
+    if (Date.now() >= deadline) {
+      return { ready: false, aborted: false, attempts, lastReason };
+    }
+    await sleepFn(pollMs);
   }
 }
 

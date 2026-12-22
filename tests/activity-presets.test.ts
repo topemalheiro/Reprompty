@@ -17,6 +17,7 @@ const desktops = vi.hoisted(() => ({
 }));
 const activities = vi.hoisted(() => ({
   isActivitiesSupported: vi.fn(() => true),
+  checkKwinReady: vi.fn(() => ({ ready: true })),
   listActivities: vi.fn(() => [
     { id: "act-base", name: "Base", description: "", icon: "", state: 2, isCurrent: true },
     { id: "act-2", name: "Activity 2", description: "", icon: "", state: 2, isCurrent: false },
@@ -802,5 +803,274 @@ describe("activity-preset-manager", () => {
       desktopId: "d-act2-1",
       geometry: { x: 1360, y: 0, width: 1920, height: 1040, maximizeMode: 0, minimized: false },
     });
+  });
+
+  it("preserves onAllDesktops windows like Discord without storing or expecting a desktop UUID", async () => {
+    const { saveLastSessionSnapshot, loadLastSessionSnapshot } = await import(
+      "../src/core/activity-preset-manager.ts"
+    );
+
+    activities.getKwinSnapshot.mockReturnValue({
+      success: true,
+      currentActivity: "act-base",
+      currentDesktop: { id: "d-base-3a", name: "Desktop 3", x11DesktopNumber: 2 },
+      desktops: [
+        { id: "d-base-2", name: "Desktop 2", x11DesktopNumber: 1 },
+        { id: "d-base-3a", name: "Desktop 3", x11DesktopNumber: 2 },
+        { id: "d-base-3b", name: "Desktop 3", x11DesktopNumber: 3 },
+      ],
+      activities: [],
+      windows: [],
+    });
+    desktops.listVirtualDesktops.mockResolvedValue([
+      { index: 0, name: "Desktop 2", isCurrent: false },
+      { index: 1, name: "Desktop 3", isCurrent: true },
+      { index: 2, name: "Desktop 3", isCurrent: false },
+    ]);
+    platform.detectWindows.mockResolvedValue([]);
+    platform.detectAllWindows.mockReturnValue([
+      {
+        handle: 50,
+        pid: 0,
+        kdotoolHandle: "{discord-win}",
+        title: "General - Discord",
+        processName: "discord",
+        resourceClass: "discord",
+        activity: "Base",
+        activityId: "act-base",
+        onAllDesktops: true,
+        geometry: { x: 0, y: 449, width: 1360, height: 728, maximizeMode: 3, minimized: false },
+      },
+    ]);
+    fs.writeFileSync(
+      path.join(home, ".config", "autostart", "com.discordapp.Discord.desktop"),
+      "[Desktop Entry]\nName=Discord\nExec=/usr/bin/flatpak run com.discordapp.Discord\n"
+    );
+
+    const saved = await saveLastSessionSnapshot();
+    expect(saved.success).toBe(true);
+    expect(saved.preset?.windows[0]).toMatchObject({
+      resourceClass: "discord",
+      onAllDesktops: true,
+      desktopName: "",
+    });
+    expect(saved.preset?.windows[0].desktopId).toBeUndefined();
+
+    activities.ensureActivity.mockReturnValue({
+      success: true,
+      activity: { id: "act-base", name: "Base", description: "", icon: "", state: 2, isCurrent: true },
+    });
+    activities.moveKwinWindow.mockReset().mockReturnValue({
+      success: true,
+      onAllDesktops: true,
+      desktopMatched: true,
+    });
+
+    const loaded = await loadLastSessionSnapshot({ waitMs: 0 });
+    expect(loaded.errors).toEqual([]);
+    expect(activities.moveKwinWindow).toHaveBeenCalledWith("{discord-win}", {
+      activity: "act-base",
+      onAllDesktops: true,
+      geometry: { x: 0, y: 449, width: 1360, height: 728, maximizeMode: 3, minimized: false },
+    });
+  });
+
+  it("matches duplicate desktop names by UUID without creating extra desktops and retries stale Reprompty handle once", async () => {
+    const file = path.join(home, ".config", "reprompty", "last-session.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        name: "Last Session",
+        version: 2,
+        createdAt: "2026-12-22T00:00:00.000Z",
+        loadOnStartup: true,
+        desktops: [
+          { name: "Desktop 3", id: "d-base-3a", activityId: "act-base", order: 0 },
+          { name: "Desktop 3", id: "d-base-3b", activityId: "act-base", order: 1 },
+          { name: "Desktop 2", id: "d-act2-2", activityId: "act-2", order: 2 },
+        ],
+        windows: [
+          {
+            id: "code-3a",
+            app: "code",
+            label: "Reprompty",
+            folderPath: "/tmp/reprompty",
+            desktopId: "d-base-3a",
+            desktopName: "Desktop 3",
+            activityId: "act-base",
+            activityName: "Base",
+            windowTitleHint: "Reprompty - Visual Studio Code",
+            enabled: true,
+          },
+          {
+            id: "code-3b",
+            app: "code",
+            label: "KDE",
+            folderPath: "/tmp/kde",
+            desktopId: "d-base-3b",
+            desktopName: "Desktop 3",
+            activityId: "act-base",
+            activityName: "Base",
+            windowTitleHint: "KDE - Visual Studio Code",
+            enabled: true,
+          },
+        ],
+        repromptyWindow: {
+          activityId: "act-base",
+          activityName: "Base",
+          desktopId: "d-base-3a",
+          desktopName: "Desktop 3",
+          geometry: { x: 1360, y: 0, width: 1920, height: 1040, maximizeMode: 3, minimized: false },
+        },
+      })
+    );
+
+    activities.ensureActivity.mockReturnValue({
+      success: true,
+      activity: { id: "act-base", name: "Base", description: "", icon: "", state: 2, isCurrent: true },
+    });
+    activities.getKwinSnapshot.mockReturnValue({
+      success: true,
+      currentActivity: "act-base",
+      currentDesktop: { id: "d-base-3a", name: "Desktop 3", x11DesktopNumber: 2 },
+      desktops: [
+        { id: "d-base-3a", name: "Desktop 3", x11DesktopNumber: 2 },
+        { id: "d-base-3b", name: "Desktop 3", x11DesktopNumber: 3 },
+      ],
+      activities: [],
+      windows: [],
+    });
+    desktops.listVirtualDesktops.mockResolvedValue([
+      { index: 0, name: "Desktop 3", isCurrent: true },
+      { index: 1, name: "Desktop 3", isCurrent: false },
+    ]);
+    platform.detectWindows.mockResolvedValue([
+      {
+        pid: 10,
+        handle: 10,
+        kdotoolHandle: "{win-3a}",
+        title: "Reprompty - Visual Studio Code",
+        folderPath: "/tmp/reprompty",
+        processName: "code",
+        extension: "unknown",
+        activeAgent: "unknown",
+        availableAgents: [],
+        backgroundRoute: "foreground",
+        pipePath: null,
+        sendMethod: "foreground",
+      },
+      {
+        pid: 10,
+        handle: 10,
+        kdotoolHandle: "{win-3b}",
+        title: "KDE - Visual Studio Code",
+        folderPath: "/tmp/kde",
+        processName: "code",
+        extension: "unknown",
+        activeAgent: "unknown",
+        availableAgents: [],
+        backgroundRoute: "foreground",
+        pipePath: null,
+        sendMethod: "foreground",
+      },
+    ]);
+    platform.detectAllWindows
+      .mockReturnValueOnce([
+        {
+          handle: 9,
+          pid: 200,
+          kdotoolHandle: "{rep-stale}",
+          title: "Reprompty",
+          processName: "reprompty",
+          resourceClass: "reprompty",
+        },
+      ])
+      .mockReturnValue([
+        {
+          handle: 9,
+          pid: 200,
+          kdotoolHandle: "{rep-fresh}",
+          title: "Reprompty",
+          processName: "reprompty",
+          resourceClass: "reprompty",
+        },
+      ]);
+    activities.moveKwinWindow.mockImplementation((handle: string) => {
+      if (handle === "{rep-stale}") {
+        return { success: false, error: "Window not found in KWin: {rep-stale}" };
+      }
+      return { success: true, desktopMatched: true };
+    });
+
+    const { loadLastSessionSnapshot } = await import("../src/core/activity-preset-manager.ts");
+    const res = await loadLastSessionSnapshot({ waitMs: 0 });
+    expect(res.errors).toEqual([]);
+    expect(desktops.ensureVirtualDesktop).not.toHaveBeenCalled();
+    expect(activities.moveKwinWindow).toHaveBeenCalledWith("{win-3a}", {
+      activity: "act-base",
+      desktopId: "d-base-3a",
+      desktopName: undefined,
+      geometry: undefined,
+    });
+    expect(activities.moveKwinWindow).toHaveBeenCalledWith("{win-3b}", {
+      activity: "act-base",
+      desktopId: "d-base-3b",
+      desktopName: undefined,
+      geometry: undefined,
+    });
+    expect(activities.moveKwinWindow).toHaveBeenCalledWith("{rep-fresh}", {
+      activity: "act-base",
+      desktopId: "d-base-3a",
+      desktopName: undefined,
+      geometry: { x: 1360, y: 0, width: 1920, height: 1040, maximizeMode: 3, minimized: false },
+    });
+  });
+
+  it("waitForCompositorReady waits for consecutive healthy checks and supports abort and timeout", async () => {
+    const { waitForCompositorReady } = await import("../src/core/activity-preset-manager.ts");
+    const noopSleep = async () => {};
+
+    const seq = [
+      { ready: false, reason: "starting" },
+      { ready: true },
+      { ready: false, reason: "transient stall" },
+      { ready: true },
+      { ready: true },
+    ];
+    let i = 0;
+    const ok = await waitForCompositorReady({
+      initialDelayMs: 0,
+      pollMs: 1,
+      timeoutMs: 5000,
+      consecutiveOk: 2,
+      sleep: noopSleep,
+      checkReady: () => seq[i++] ?? { ready: true },
+    });
+    expect(ok).toEqual({ ready: true, aborted: false, attempts: 5 });
+
+    let checks = 0;
+    const aborted = await waitForCompositorReady({
+      initialDelayMs: 0,
+      pollMs: 1,
+      timeoutMs: 5000,
+      sleep: noopSleep,
+      shouldAbort: () => checks >= 1,
+      checkReady: () => {
+        checks++;
+        return { ready: false, reason: "busy" };
+      },
+    });
+    expect(aborted.aborted).toBe(true);
+    expect(aborted.ready).toBe(false);
+
+    const timedOut = await waitForCompositorReady({
+      initialDelayMs: 0,
+      pollMs: 1,
+      timeoutMs: 0,
+      sleep: noopSleep,
+      checkReady: () => ({ ready: false, reason: "no dbus" }),
+    });
+    expect(timedOut).toEqual({ ready: false, aborted: false, attempts: 1, lastReason: "no dbus" });
   });
 });

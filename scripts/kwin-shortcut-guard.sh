@@ -50,7 +50,8 @@ shortcut_registered() {
 
 effect_loaded() {
     local name="$1"
-    qdbus6 org.kde.KWin /Effects loadedEffects 2>/dev/null | grep -qiE "^$name$"
+    qdbus6 org.kde.KWin /Effects org.freedesktop.DBus.Properties.Get org.kde.kwin.Effects loadedEffects 2>/dev/null \
+        | grep -qiE "^$name$"
 }
 
 current_desktop() {
@@ -62,7 +63,7 @@ active_output() {
 }
 
 desktop_count() {
-    qdbus6 org.kde.KWin /KWin org.kde.KWin.desktops 2>/dev/null | wc -w || echo "?"
+    qdbus6 org.kde.KWin /VirtualDesktopManager org.freedesktop.DBus.Properties.Get org.kde.KWin.VirtualDesktopManager count 2>/dev/null || echo "?"
 }
 
 kwin_support_info() {
@@ -198,7 +199,7 @@ collect_diagnostics() {
         echo "Desktop count: $(desktop_count)"
         echo ""
         echo "--- Loaded effects ---"
-        qdbus6 org.kde.KWin /Effects loadedEffects 2>/dev/null || true
+        qdbus6 org.kde.KWin /Effects org.freedesktop.DBus.Properties.Get org.kde.kwin.Effects loadedEffects 2>/dev/null || true
         echo ""
         echo "--- Cube effect loaded? ---"
         qdbus6 org.kde.KWin /Effects org.kde.kwin.Effects.isEffectLoaded cube 2>/dev/null || true

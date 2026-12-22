@@ -412,6 +412,7 @@ export interface DetectedWindow {
   processName: string;
   desktop?: string;
   desktopId?: string;
+  onAllDesktops?: boolean;
   isCurrentDesktop?: boolean;
   activity?: string;
   activityId?: string;
@@ -643,6 +644,7 @@ export interface AllWindowInfo {
   kdotoolHandle?: string;
   desktop?: string;
   desktopId?: string;
+  onAllDesktops?: boolean;
   isCurrentDesktop?: boolean;
   activity?: string;
   activityId?: string;

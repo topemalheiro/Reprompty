@@ -59,7 +59,7 @@ child.on("error", (err) => {
   process.exit(1);
 });
 child.on("exit", (code) => process.exit(code ?? 1));
-for (const signal of ["SIGINT", "SIGTERM"]) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
     if (!child.killed) child.kill(signal);
   });

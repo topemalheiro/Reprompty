@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { parseAgyModels, parseAgyUsage } from "../src/core/antigravity-account.ts";
-import { buildAntigravitySwitchScript } from "../src/core/antigravity-panel-model.ts";
+import {
+  buildAntigravityInfoScript,
+  buildAntigravitySwitchScript,
+} from "../src/core/antigravity-panel-model.ts";
 import {
   parseCodexConfigDefaults,
   parseCodexModelsCache,
@@ -149,6 +152,16 @@ describe("parseAgyModels", () => {
         efforts: ["low", "high"],
       },
     ]);
+  });
+});
+
+describe("buildAntigravityInfoScript", () => {
+  it("reads model info passively without clicking the dropdown or dispatching Escape", () => {
+    const script = buildAntigravityInfoScript();
+    expect(() => new Function(script)).not.toThrow();
+    expect(script).not.toContain(".click(");
+    expect(script).not.toContain("Escape");
+    expect(script).toContain("Select model");
   });
 });
 

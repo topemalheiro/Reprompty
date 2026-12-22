@@ -31,6 +31,7 @@ import {
   saveLastSessionSnapshot,
   setPresetLoadOnStartup,
   setPresetWindowEnabled,
+  waitForCompositorReady,
 } from "../core/activity-preset-manager.js";
 import { getOrCreateIpcClient, removeIpcClient } from "../core/ipc-client.js";
 import { getCdpWindowSignature } from "../core/cdp-client.js";
@@ -499,18 +500,37 @@ electron.app.whenReady().then(() => {
   claudeUsage.start();
   agentAccounts.start();
 
-  // Optional reboot restore: restore the automatic last-session snapshot (plus
-  // any presets marked loadOnStartup=true) once KWin/Plasma and autostart apps
-  // have settled. Auto-snapshot runs periodically while enabled and is paused
-  // during startup restore and shutdown so partial states never clobber it.
+  // Optional reboot restore: wait until KWin VirtualDesktopManager and
+  // ActivityManager answer cleanly before restoring the last-session snapshot
+  // (plus any presets marked loadOnStartup=true). Auto-snapshot stays paused
+  // throughout startup restore and shutdown so partial states never clobber it.
   if (readSettings().restorePresetsOnStartup) {
     startupRestoreInProgress = true;
-    console.log("[ActivityPresets] restorePresetsOnStartup enabled; scheduling restore in 6s");
-    setTimeout(() => {
-      void loadStartupActivityPresets()
-        .then((res) => {
-          console.log("[ActivityPresets] Startup restore complete:", JSON.stringify(res.results));
-        })
+    console.log("[ActivityPresets] restorePresetsOnStartup enabled; waiting for compositor readiness");
+    startupRestoreTimer = setTimeout(() => {
+      startupRestoreTimer = null;
+      void (async () => {
+        const readiness = await waitForCompositorReady({
+          initialDelayMs: 0,
+          pollMs: 1500,
+          timeoutMs: 60000,
+          consecutiveOk: 2,
+          shouldAbort: () => shuttingDown,
+        });
+        if (readiness.aborted || shuttingDown) {
+          console.log("[ActivityPresets] Startup restore aborted during shutdown");
+          return;
+        }
+        if (!readiness.ready) {
+          console.warn(
+            `[ActivityPresets] Compositor readiness timed out after ${readiness.attempts} checks (${readiness.lastReason ?? "unknown"}); proceeding with restore`
+          );
+        } else {
+          console.log(`[ActivityPresets] Compositor ready after ${readiness.attempts} check(s); starting restore`);
+        }
+        const res = await loadStartupActivityPresets();
+        console.log("[ActivityPresets] Startup restore complete:", JSON.stringify(res.results));
+      })()
         .catch((err) => {
           console.error("[ActivityPresets] Startup restore failed:", err);
         })
@@ -518,13 +538,13 @@ electron.app.whenReady().then(() => {
           startupRestoreInProgress = false;
           syncAutoSnapshotTimer();
         });
-    }, 6000);
+    }, 3000);
   } else {
     syncAutoSnapshotTimer();
   }
 
   electron.powerMonitor?.on?.("shutdown", () => {
-    markShuttingDown();
+    beginCleanShutdown("powerMonitor-shutdown");
   });
 });
 
@@ -533,16 +553,49 @@ let lastActiveTab: string = "windows";
 
 const AUTO_SNAPSHOT_INTERVAL_MS = 20_000;
 let autoSnapshotTimer: ReturnType<typeof setInterval> | null = null;
+let startupRestoreTimer: ReturnType<typeof setTimeout> | null = null;
 let autoSnapshotBusy = false;
 let startupRestoreInProgress = false;
 let shuttingDown = false;
+let cleanShutdownStarted = false;
 
 function markShuttingDown(): void {
   shuttingDown = true;
+  if (startupRestoreTimer) {
+    clearTimeout(startupRestoreTimer);
+    startupRestoreTimer = null;
+  }
   if (autoSnapshotTimer) {
     clearInterval(autoSnapshotTimer);
     autoSnapshotTimer = null;
   }
+}
+
+function beginCleanShutdown(source: string): void {
+  if (cleanShutdownStarted) return;
+  cleanShutdownStarted = true;
+  console.log(`[Main] Clean shutdown triggered (${source})`);
+  markShuttingDown();
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // Ignore tray teardown errors during shutdown
+    }
+    tray = null;
+  }
+  try { claudeUsage.stop(); } catch { /* ignore */ }
+  try { agentAccounts.stop(); } catch { /* ignore */ }
+  try { scriptManager.stopAll(); } catch { /* ignore */ }
+}
+
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+  process.on(signal, () => {
+    beginCleanShutdown(signal);
+    electron.app.quit();
+    const forceExit = setTimeout(() => electron.app.exit(0), 1500);
+    forceExit.unref?.();
+  });
 }
 
 async function runAutoSnapshot(): Promise<void> {
@@ -1686,14 +1739,7 @@ electron.app.on("certificate-error", (event: any, _webContents: any, url: string
   }
 });
 
-// Clean shutdown - stop all scripts
+// Clean shutdown - release tray so window close isn't vetoed, stop timers and scripts
 electron.app.on("before-quit", () => {
-  markShuttingDown();
-  claudeUsage.stop();
-  agentAccounts.stop();
-  try {
-    scriptManager.stopAll();
-  } catch {
-    // Ignore errors during shutdown
-  }
+  beginCleanShutdown("before-quit");
 });

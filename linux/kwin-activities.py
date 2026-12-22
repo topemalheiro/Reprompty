@@ -55,6 +55,9 @@ PLASMA_IFACE = "org.kde.PlasmaShell"
 KWIN_BUS = "org.kde.KWin"
 KWIN_SCRIPTING_PATH = "/Scripting"
 KWIN_SCRIPTING_IFACE = "org.kde.kwin.Scripting"
+KWIN_VDM_PATH = "/VirtualDesktopManager"
+KWIN_VDM_IFACE = "org.kde.KWin.VirtualDesktopManager"
+DBUS_PROPS_IFACE = "org.freedesktop.DBus.Properties"
 
 
 def _bus() -> Gio.DBusConnection:
@@ -300,6 +303,45 @@ const __repromptyResult = JSON.stringify({ currentActivity, currentDesktop, desk
     return data
 
 
+def check_ready(bus: Gio.DBusConnection) -> Dict[str, Any]:
+    """Lightweight readiness probe (no KWin JS injection): checks ActivityManager + VirtualDesktopManager."""
+    try:
+        cur_act = _call(bus, AM_BUS, AM_PATH, AM_IFACE, "CurrentActivity", timeout_ms=2000)
+        activity_id = str(cur_act[0]) if cur_act and cur_act[0] else ""
+        if not activity_id:
+            return {"ready": False, "reason": "ActivityManager returned empty current activity"}
+        cur_desktop = _call(
+            bus,
+            KWIN_BUS,
+            KWIN_VDM_PATH,
+            DBUS_PROPS_IFACE,
+            "Get",
+            GLib.Variant("(ss)", (KWIN_VDM_IFACE, "current")),
+            timeout_ms=2000,
+        )
+        desktop_id = str(cur_desktop[0]) if cur_desktop and cur_desktop[0] else ""
+        count_raw = _call(
+            bus,
+            KWIN_BUS,
+            KWIN_VDM_PATH,
+            DBUS_PROPS_IFACE,
+            "Get",
+            GLib.Variant("(ss)", (KWIN_VDM_IFACE, "count")),
+            timeout_ms=2000,
+        )
+        desktop_count = int(count_raw[0]) if count_raw else 0
+        if not desktop_id or desktop_count < 1:
+            return {"ready": False, "reason": "KWin VirtualDesktopManager not ready yet"}
+        return {
+            "ready": True,
+            "currentActivity": activity_id,
+            "currentDesktop": desktop_id,
+            "desktopCount": desktop_count,
+        }
+    except Exception as exc:
+        return {"ready": False, "reason": str(exc)}
+
+
 def move_window(bus: Gio.DBusConnection, args: argparse.Namespace) -> Dict[str, Any]:
     target_activity_id: Optional[str] = None
     if args.activity:
@@ -313,6 +355,7 @@ def move_window(bus: Gio.DBusConnection, args: argparse.Namespace) -> Dict[str, 
         "activityId": target_activity_id,
         "desktopId": args.desktop_id or None,
         "desktopName": args.desktop_name or None,
+        "onAllDesktops": None if args.on_all_desktops is None else (args.on_all_desktops.lower() == "true"),
         "x": args.x,
         "y": args.y,
         "width": args.width,
@@ -329,17 +372,29 @@ if (!win) {{
   __repromptyResult = JSON.stringify({{ success: false, error: "Window not found in KWin: " + opts.handle }});
 }} else {{
   let desktopMatched = null;
+  let desktopMatchError = null;
   if (opts.activityId) {{
     win.activities = [opts.activityId];
   }}
-  if (opts.desktopId || opts.desktopName) {{
+  if (opts.onAllDesktops === true) {{
+    win.onAllDesktops = true;
+    desktopMatched = true;
+  }} else if (opts.onAllDesktops === false) {{
+    win.onAllDesktops = false;
+  }}
+  if (opts.onAllDesktops !== true && (opts.desktopId || opts.desktopName)) {{
     const allDesktops = workspace.desktops || [];
     let target = null;
     if (opts.desktopId) {{
       target = allDesktops.find(d => String(d.id) === opts.desktopId) || null;
     }} else if (opts.desktopName) {{
       const lower = opts.desktopName.trim().toLowerCase();
-      target = allDesktops.find(d => String(d.name || "").trim().toLowerCase() === lower) || null;
+      const matches = allDesktops.filter(d => String(d.name || "").trim().toLowerCase() === lower);
+      if (matches.length === 1) {{
+        target = matches[0];
+      }} else if (matches.length > 1) {{
+        desktopMatchError = "Ambiguous desktop name: " + opts.desktopName + " (" + matches.length + " matches)";
+      }}
     }}
     if (target) {{
       win.desktops = [target];
@@ -376,7 +431,17 @@ if (!win) {{
     handle: String(win.internalId),
     activities: Array.from(win.activities || []).map(String),
     desktops: (win.desktops || []).map(d => ({{ id: String(d.id), name: String(d.name || "") }})),
+    onAllDesktops: Boolean(win.onAllDesktops),
     desktopMatched,
+    ...(desktopMatchError ? {{ desktopMatchError }} : {{}}),
+    frameGeometry: {{
+      x: Math.round(win.frameGeometry.x),
+      y: Math.round(win.frameGeometry.y),
+      width: Math.round(win.frameGeometry.width),
+      height: Math.round(win.frameGeometry.height),
+      maximizeMode: Number(win.maximizeMode || 0),
+      minimized: Boolean(win.minimized),
+    }},
   }});
 }}
 """
@@ -393,6 +458,7 @@ def main() -> int:
     sub.add_parser("list-activities")
     sub.add_parser("current-activity")
     sub.add_parser("list-windows")
+    sub.add_parser("check-ready")
 
     p_create = sub.add_parser("create-activity")
     p_create.add_argument("name")
@@ -413,6 +479,7 @@ def main() -> int:
     p_move.add_argument("--activity")
     p_move.add_argument("--desktop-id")
     p_move.add_argument("--desktop-name")
+    p_move.add_argument("--on-all-desktops", choices=["true", "false"])
     p_move.add_argument("--x", type=int)
     p_move.add_argument("--y", type=int)
     p_move.add_argument("--width", type=int)
@@ -509,6 +576,11 @@ def main() -> int:
         res = list_windows(bus)
         print(json.dumps(res))
         return 0 if res.get("success") else 1
+
+    if args.cmd == "check-ready":
+        res = check_ready(bus)
+        print(json.dumps(res))
+        return 0 if res.get("ready") else 1
 
     if args.cmd == "move-window":
         res = move_window(bus, args)

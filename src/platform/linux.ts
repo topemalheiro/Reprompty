@@ -889,6 +889,7 @@ export interface DetectedWindow {
   processName: string;
   desktop?: string;
   desktopId?: string;
+  onAllDesktops?: boolean;
   isCurrentDesktop?: boolean;
   activity?: string;
   activityId?: string;
@@ -1135,6 +1136,7 @@ export async function detectWindows(options: { force?: boolean } = {}): Promise<
           processName,
           desktop: primaryDesktop?.name,
           desktopId: primaryDesktop?.id,
+          onAllDesktops: Boolean(win.onAllDesktops) || undefined,
           isCurrentDesktop: Boolean(
             primaryDesktop && currentDesktopId && primaryDesktop.id === currentDesktopId && win.isCurrentActivity
           ),
@@ -1301,6 +1303,7 @@ export interface AllWindowInfo {
   kdotoolHandle?: string;
   desktop?: string;
   desktopId?: string;
+  onAllDesktops?: boolean;
   isCurrentDesktop?: boolean;
   activity?: string;
   activityId?: string;
@@ -1343,6 +1346,7 @@ export function detectAllWindows(): AllWindowInfo[] {
           kdotoolHandle: win.id,
           desktop: primaryDesktop?.name,
           desktopId: primaryDesktop?.id,
+          onAllDesktops: Boolean(win.onAllDesktops) || undefined,
           isCurrentDesktop: Boolean(
             primaryDesktop && currentDesktopId && primaryDesktop.id === currentDesktopId && win.isCurrentActivity
           ),

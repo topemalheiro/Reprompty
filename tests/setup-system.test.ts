@@ -70,6 +70,7 @@ describe.skipIf(!isLinux)("desktop entry", () => {
     expect(text).toContain("Actions=layout-dual;layout-single;\n");
     expect(text).toContain(`[Desktop Action layout-dual]\nName=Two-monitor layout\nExec="${path.join(ctx.appRoot, "linux", "layout-dual.sh")}"`);
     expect(text).toContain("X-Reprompty-Managed=true");
+    expect(text).not.toMatch(/^Path=\s*$/m);
     expect(fs.existsSync(t.at("data", "icons", "hicolor", "32x32", "apps", "reprompty.png"))).toBe(true);
     expect(managedDesktopEntryExists()).toBe(true);
     expect(installDesktopEntry(ctx).changed).toBe(false);
