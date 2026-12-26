@@ -4,7 +4,7 @@ Reprompty is a desktop app and MCP server for running several AI coding agents a
 
 Use it from its own window, or connect it to your agents so one agent can open projects and prompt the others. It runs on Windows 11 and KDE Plasma 6 (Linux).
 
-![Reprompty on Windows 11, finding a VS Code window with Claude Code open](docs/images/reprompty-windows11.png)
+![Reprompty on KDE Plasma 6, showing the Spawn tab and Activities Presets](docs/images/reprompty-kde-plasma.png)
 
 Demo video: <https://www.youtube.com/watch?v=myEoB4hP7Oo>
 
