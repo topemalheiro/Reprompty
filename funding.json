@@ -1,0 +1,74 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "version": "v1.1.1",
+  "entity": {
+    "type": "individual",
+    "role": "owner",
+    "name": "António Pedro Malheiro",
+    "email": "topemalheiro@hotmail.com",
+    "description": "Independent developer building open-source Linux, KDE Plasma, and local-first AI agent tooling to reduce desktop friction and give users direct control over their workflows.",
+    "webpageUrl": {
+      "url": "https://github.com/topemalheiro"
+    }
+  },
+  "projects": [
+    {
+      "guid": "reprompty",
+      "name": "Reprompty",
+      "description": "Open-source Linux/KDE Plasma (and Windows 11) desktop app and MCP server for managing containers, scripts, virtual desktops, KDE Activities, and window layouts from one place — including full reboot/shutdown session restore that reopens every window and workspace where you left it. Designed for intensive local-first and subscription-based AI coding agent workflows (with throttling across VS Code, background agents, and CLI without forcing per-token API billing), Reprompty aims to bring more people to Linux and KDE while evolving into a unified UI and MCP layer for combining Hermes Agent and OpenClaw (plus optional sandboxed cloud workflows) so agents and users work together with less friction.",
+      "webpageUrl": {
+        "url": "https://github.com/topemalheiro/Reprompty"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/topemalheiro/Reprompty"
+      },
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "linux",
+        "developer-tools",
+        "productivity",
+        "devops",
+        "privacy",
+        "development"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "bank-transfer",
+        "type": "bank",
+        "address": "Contact topemalheiro@hotmail.com for IBAN / direct grant transfer details",
+        "description": "Direct bank transfer for grants and institutional funding. Email topemalheiro@hotmail.com to request transfer details."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "minimum-grant",
+        "status": "active",
+        "name": "Minimum grant",
+        "description": "Covers core Reprompty maintenance, Linux/KDE Plasma packaging (AppImage and AUR), reboot-restore and multi-Activity reliability, throttling between VS Code, background agents, and CLI, documentation, and foundational MCP tools.",
+        "amount": 10000,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "yearly-roadmap",
+        "status": "active",
+        "name": "Full year roadmap",
+        "description": "Funds one full year of development on Reprompty: a unified UI and MCP ecosystem for combining Hermes Agent and OpenClaw (supporting local-first and optional sandboxed cloud workflows without unnecessary per-token API charges), container and script management, deeper KDE Plasma integration, and cross-platform polish to attract more users to Linux.",
+        "amount": 50000,
+        "currency": "USD",
+        "frequency": "yearly",
+        "channels": [
+          "bank-transfer"
+        ]
+      }
+    ]
+  }
+}
