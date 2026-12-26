@@ -52,8 +52,3 @@ reprompty-cdp-debug.log
 # Python virtualenvs and caches
 scripts/__pycache__/
 scripts/.venv/
-
-# Personal architecture notes and local screenshots
-NermClaw&Reprompty.md
-NermClaw+Reprompty.md
-image/NermClaw+Reprompty/
